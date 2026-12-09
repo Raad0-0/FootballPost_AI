@@ -1,6 +1,7 @@
 """Mock Football Data Provider for local development and quota-free testing."""
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from app.providers.base import (
     DEFAULT_POPULAR_LEAGUES,
     FootballDataProvider,
