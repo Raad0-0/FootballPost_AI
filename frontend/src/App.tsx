@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Navbar } from "./components/Navbar";
+import { AccountApiKeysModal } from "./components/AccountApiKeysModal";
 import { useAuth } from "./hooks/useAuth";
 import { useWorkspaces } from "./hooks/useWorkspaces";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -16,7 +17,16 @@ import { TeamSelectPage } from "./pages/TeamSelectPage";
 import { WorkspaceListPage } from "./pages/WorkspaceListPage";
 
 export const App: React.FC = () => {
-  const { user, loading: authLoading, login, register, logout, isAuthenticated } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    login,
+    register,
+    logout,
+    updateProfile,
+    isAuthenticated,
+  } = useAuth();
+  const [isApiKeysOpen, setIsApiKeysOpen] = useState(false);
   const {
     workspaces,
     loading: wsLoading,
@@ -44,8 +54,15 @@ export const App: React.FC = () => {
             workspaces={workspaces}
             userEmail={user?.email}
             onLogout={logout}
+            onOpenApiKeys={() => setIsApiKeysOpen(true)}
           />
         )}
+        <AccountApiKeysModal
+          isOpen={isApiKeysOpen}
+          onClose={() => setIsApiKeysOpen(false)}
+          user={user}
+          onUpdateProfile={updateProfile}
+        />
 
         <main className="flex-1">
           <Routes>
@@ -82,6 +99,7 @@ export const App: React.FC = () => {
                     workspaces={workspaces}
                     loading={wsLoading}
                     onAddWorkspace={addWorkspace}
+                    onDeleteWorkspace={removeWorkspace}
                   />
                 )
               }

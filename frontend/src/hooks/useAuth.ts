@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { getCurrentUser, loginUser, logoutUser, registerUser } from "../api/auth";
-import type { User } from "../types/user";
+import { getCurrentUser, loginUser, logoutUser, registerUser, updateUserProfile } from "../api/auth";
+import type { RegisterPayload, User, UserProfileUpdatePayload } from "../types/user";
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
@@ -27,6 +27,16 @@ export function useAuth() {
       });
   }, []);
 
+  const refreshUser = async () => {
+    try {
+      const me = await getCurrentUser();
+      setUser(me);
+      return me;
+    } catch (err) {
+      return null;
+    }
+  };
+
   const login = async (email: string, pass: string) => {
     setError(null);
     try {
@@ -40,13 +50,33 @@ export function useAuth() {
     }
   };
 
-  const register = async (email: string, pass: string) => {
+  const register = async (
+    payloadOrEmail: RegisterPayload | string,
+    pass?: string
+  ) => {
     setError(null);
     try {
-      await registerUser(email, pass);
-      await login(email, pass);
+      const payload: RegisterPayload =
+        typeof payloadOrEmail === "string"
+          ? { email: payloadOrEmail, password: pass || "" }
+          : payloadOrEmail;
+
+      await registerUser(payload);
+      await login(payload.email, payload.password);
     } catch (err: any) {
       setError(err.message || "Registration failed");
+      throw err;
+    }
+  };
+
+  const updateProfile = async (payload: UserProfileUpdatePayload) => {
+    setError(null);
+    try {
+      const updated = await updateUserProfile(payload);
+      setUser(updated);
+      return updated;
+    } catch (err: any) {
+      setError(err.message || "Failed to update profile");
       throw err;
     }
   };
@@ -59,6 +89,16 @@ export function useAuth() {
     }
   };
 
-  return { user, loading, error, login, register, logout, isAuthenticated: !!user };
+  return {
+    user,
+    loading,
+    error,
+    login,
+    register,
+    logout,
+    refreshUser,
+    updateProfile,
+    isAuthenticated: !!user,
+  };
 }
 

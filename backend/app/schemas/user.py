@@ -14,6 +14,19 @@ class UserCreate(BaseModel):
 
     email: EmailStr
     password: str = Field(..., min_length=6)
+    sportapi_key: str | None = None
+    football_data_key: str | None = None
+    api_sports_key: str | None = None
+    gemini_api_key: str | None = None
+
+
+class UserProfileUpdate(BaseModel):
+    """Schema for updating user-level API keys and preferences."""
+
+    sportapi_key: str | None = None
+    football_data_key: str | None = None
+    api_sports_key: str | None = None
+    gemini_api_key: str | None = None
 
 
 class UserLogin(BaseModel):
@@ -28,9 +41,14 @@ class UserResponse(BaseModel):
 
     id: int
     email: str
+    has_sportapi_key: bool = False
+    has_football_data_key: bool = False
+    has_api_sports_key: bool = False
+    has_gemini_key: bool = False
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class TokenResponse(BaseModel):

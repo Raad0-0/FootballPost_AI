@@ -13,16 +13,34 @@ class TeamSearchResult(BaseModel):
     country: str | None = None
     league_id: str | None = None
     league_name: str | None = None
+    badge_url: str | None = None
+    fd_team_id: str | None = None
+    sportapi_team_id: str | None = None
+
+
+class LeagueResponse(BaseModel):
+    """League or competition returned from provider."""
+
+    id: str
+    name: str
+    country: str | None = None
+    country_badge: str | None = None
+    slug: str | None = None
+    flag: str | None = None
+    fd_code: str | None = None
+    sportapi_id: str | None = None
 
 
 class TrackedTeamCreate(BaseModel):
     """Payload to select and track a team for a workspace."""
 
-    provider_name: str = Field(default="mock", description="Football data provider identifier")
+    provider_name: str = Field(default="auto", description="Football data provider identifier")
     provider_team_id: str = Field(..., description="Provider's team ID")
     team_name: str = Field(..., description="Full club name")
     league_id: str | None = None
     country: str | None = None
+    fd_team_id: str | None = None
+    sportapi_team_id: str | None = None
     is_primary_team: bool = True
 
 
@@ -36,6 +54,8 @@ class TrackedTeamResponse(BaseModel):
     team_name: str
     league_id: str | None = None
     country: str | None = None
+    fd_team_id: str | None = None
+    sportapi_team_id: str | None = None
     is_primary_team: bool
 
     model_config = ConfigDict(from_attributes=True)

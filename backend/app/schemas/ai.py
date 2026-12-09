@@ -42,3 +42,37 @@ class AIPostGenerateResponse(BaseModel):
     language_used: str
     hashtags_appended: str
 
+
+class NewsSourceResponse(BaseModel):
+    """Schema for a workspace dedicated news/RSS source."""
+
+    id: int
+    workspace_id: int
+    source_name: str
+    source_url: str
+    source_type: str  # "official", "press", "fan", "google_news"
+    is_active: bool
+    created_at: datetime
+    last_fetched_at: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class NewsSourceCreate(BaseModel):
+    """Payload to manually add a custom news/RSS source for a workspace."""
+
+    source_name: str = Field(..., min_length=2, max_length=255)
+    source_url: str = Field(..., min_length=10, max_length=1000)
+    source_type: str = Field(default="press")
+
+
+class DeepScoutResponse(BaseModel):
+    """Response returned when triggering a global deep AI web scout."""
+
+    success: bool
+    new_articles_count: int
+    articles: list[ClubNewsResponse]
+    cooldown_seconds_remaining: int = 0
+    message: str
+
+

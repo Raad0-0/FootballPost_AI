@@ -31,3 +31,22 @@ export interface AIPostGenerateResponse {
   language_used: string;
   hashtags_appended: string;
 }
+
+export interface NewsSource {
+  id: number;
+  workspace_id: number;
+  source_name: string;
+  source_url: string;
+  source_type: string;
+  is_active: boolean;
+  created_at: string;
+  last_fetched_at: string | null;
+}
+
+export interface DeepScoutResult {
+  success: boolean;
+  new_articles_count: number;
+  articles: ClubNews[];
+  cooldown_seconds_remaining: number;
+  message: string;
+}

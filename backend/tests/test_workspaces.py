@@ -136,3 +136,55 @@ def test_workspace_deletion(client):
     get_resp = client.get(f"/api/workspaces/{ws_id}", headers=headers)
     assert get_resp.status_code == 404
 
+
+def test_two_club_limit_enforced(client):
+    token = get_token(client, "twoclubs@clubpost.dev")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Club 1: Success
+    res1 = client.post("/api/workspaces", json={"workspace_name": "Club 1"}, headers=headers)
+    assert res1.status_code == 201
+
+    # Club 2: Success
+    res2 = client.post("/api/workspaces", json={"workspace_name": "Club 2"}, headers=headers)
+    assert res2.status_code == 201
+
+    # Club 3: Blocked (400 Bad Request)
+    res3 = client.post("/api/workspaces", json={"workspace_name": "Club 3"}, headers=headers)
+    assert res3.status_code == 400
+    assert "maximum of 2 clubs" in res3.json()["detail"]
+
+
+def test_football_provider_config_and_test_connection(client):
+    token = get_token(client, "footballapi@clubpost.dev")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_resp = client.post("/api/workspaces", json={"workspace_name": "Football API Club"}, headers=headers)
+    assert create_resp.status_code == 201
+    ws_id = create_resp.json()["id"]
+
+    # Update with football provider
+    patch_resp = client.patch(
+        f"/api/workspaces/{ws_id}",
+        json={
+            "football_provider": "mock",
+            "football_api_key": "simulated_key",
+        },
+        headers=headers,
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["has_football_key"] is True
+    assert patch_resp.json()["football_provider"] == "mock"
+
+    # Test connection endpoint
+    test_conn_resp = client.post(
+        f"/api/workspaces/{ws_id}/test-football-api",
+        json={"provider": "mock"},
+        headers=headers,
+    )
+    assert test_conn_resp.status_code == 200
+    result = test_conn_resp.json()
+    assert result["status"] == "ok"
+    assert result["provider"] == "mock"
+
+

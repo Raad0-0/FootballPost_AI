@@ -5,6 +5,20 @@ export interface TeamSearchResult {
   country?: string | null;
   league_id?: string | null;
   league_name?: string | null;
+  badge_url?: string | null;
+  fd_team_id?: string | null;
+  sportapi_team_id?: string | null;
+}
+
+export interface League {
+  id: string;
+  name: string;
+  country?: string | null;
+  country_badge?: string | null;
+  slug?: string | null;
+  flag?: string | null;
+  fd_code?: string | null;
+  sportapi_id?: string | null;
 }
 
 export interface TrackedTeam {
@@ -12,6 +26,8 @@ export interface TrackedTeam {
   workspace_id: number;
   provider_name: string;
   provider_team_id: string;
+  fd_team_id?: string | null;
+  sportapi_team_id?: string | null;
   team_name: string;
   league_id?: string | null;
   country?: string | null;
@@ -21,6 +37,8 @@ export interface TrackedTeam {
 export interface TrackedTeamCreatePayload {
   provider_name: string;
   provider_team_id: string;
+  fd_team_id?: string | null;
+  sportapi_team_id?: string | null;
   team_name: string;
   league_id?: string | null;
   country?: string | null;

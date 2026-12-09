@@ -1,26 +1,163 @@
 """Routes for team search, tracked team selection, and dashboard aggregation."""
 
+from datetime import datetime, timezone
 import json
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+# Module-level cache for dashboard fixtures/results sync timestamps (workspace_id -> datetime)
+_DASHBOARD_SYNC_TIMESTAMP: dict[int, datetime] = {}
+
 from app.db.database import get_db
-from app.db.models import ClubWorkspace, PostDraft, TrackedTeam
+from app.db.models import ClubWorkspace, Match, PostDraft, TrackedTeam, User
 from app.providers.base import FootballDataProvider
 from app.providers.mock_provider import get_football_provider
+from app.routes.auth import get_current_user
 from app.routes.workspaces import get_current_workspace
 from app.services.match_service import sync_or_create_match
 from app.services.quota_service import get_quota_status
+
+
+def get_workspace_provider(
+    workspace: ClubWorkspace = Depends(get_current_workspace),
+    current_user: User = Depends(get_current_user),
+) -> FootballDataProvider:
+    return get_football_provider(workspace=workspace, user=current_user)
+
+
 from app.schemas.team import (
     ClubJourneyResponse,
     DashboardResponse,
+    LeagueResponse,
     MatchSummary,
     TeamSearchResult,
     TrackedTeamCreate,
     TrackedTeamResponse,
 )
+from app.services.bridge_service import get_all_supported_leagues, get_bridged_league_teams
+
+global_teams_router = APIRouter(prefix="/api/teams", tags=["teams global"])
+leagues_router = APIRouter(prefix="/api/leagues", tags=["leagues"])
+
+
+@leagues_router.get("", response_model=list[LeagueResponse], summary="Get list of supported football leagues")
+@global_teams_router.get("/leagues", response_model=list[LeagueResponse], summary="Get list of supported football leagues")
+def get_global_leagues(current_user: User = Depends(get_current_user)) -> list[LeagueResponse]:
+    """Fetch all 12 Tier-One supported official competitions with text country badges."""
+    leagues = get_all_supported_leagues()
+    return [
+        LeagueResponse(
+            id=l.id,
+            name=l.name,
+            country=l.country,
+            country_badge=l.country_badge,
+            slug=l.slug,
+            flag=l.country_badge,
+            fd_code=l.fd_code,
+            sportapi_id=l.sportapi_id,
+        )
+        for l in leagues
+    ]
+
+
+@leagues_router.get("/{league_id}/teams", response_model=list[TeamSearchResult], summary="Get all official teams in a league")
+@global_teams_router.get("/leagues/{league_id}/teams", response_model=list[TeamSearchResult], summary="Get all official teams in a league")
+def get_global_league_teams(
+    league_id: str,
+    current_user: User = Depends(get_current_user),
+) -> list[TeamSearchResult]:
+    """Fetch all official teams belonging to a specific league/competition dynamically bridged between Football-Data and SportAPI."""
+    teams = get_bridged_league_teams(league_id, user=current_user)
+    return [
+        TeamSearchResult(
+            id=t.id,
+            name=t.name,
+            short_name=t.short_name,
+            country=t.country,
+            league_id=t.league_id,
+            league_name=t.league_name,
+            badge_url=t.badge_url,
+            fd_team_id=t.fd_team_id,
+            sportapi_team_id=t.sportapi_team_id,
+        )
+        for t in teams
+    ]
+
+
+@global_teams_router.get(
+    "/search",
+    response_model=list[TeamSearchResult],
+    summary="Search for football teams globally across database and live APIs",
+)
+def global_search_teams(
+    q: str = Query(default="", description="Search query string"),
+    current_user: User = Depends(get_current_user),
+) -> list[TeamSearchResult]:
+    """Search football clubs matching query. Accessible to any authenticated user during onboarding."""
+    provider = get_football_provider(user=current_user)
+    teams = provider.search_teams(q)
+    return [
+        TeamSearchResult(
+            id=t.id,
+            name=t.name,
+            short_name=t.short_name,
+            country=t.country,
+            league_id=t.league_id,
+            league_name=t.league_name,
+            badge_url=t.badge_url,
+            fd_team_id=t.fd_team_id,
+            sportapi_team_id=t.sportapi_team_id,
+        )
+        for t in teams
+    ]
+
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["teams & dashboard"])
+
+
+@router.get("/leagues", response_model=list[LeagueResponse], summary="Get leagues for workspace")
+def get_workspace_leagues(
+    provider: FootballDataProvider = Depends(get_workspace_provider),
+) -> list[LeagueResponse]:
+    """Get list of supported leagues for workspace."""
+    leagues = get_all_supported_leagues()
+    return [
+        LeagueResponse(
+            id=l.id,
+            name=l.name,
+            country=l.country,
+            country_badge=l.country_badge,
+            slug=l.slug,
+            flag=l.country_badge,
+            fd_code=l.fd_code,
+            sportapi_id=l.sportapi_id,
+        )
+        for l in leagues
+    ]
+
+
+@router.get("/leagues/{league_id}/teams", response_model=list[TeamSearchResult], summary="Get teams in league for workspace")
+def get_workspace_league_teams(
+    league_id: str,
+    current_user: User = Depends(get_current_user),
+    provider: FootballDataProvider = Depends(get_workspace_provider),
+) -> list[TeamSearchResult]:
+    """Get all teams in a league for workspace."""
+    teams = get_bridged_league_teams(league_id, user=current_user)
+    return [
+        TeamSearchResult(
+            id=t.id,
+            name=t.name,
+            short_name=t.short_name,
+            country=t.country,
+            league_id=t.league_id,
+            league_name=t.league_name,
+            badge_url=t.badge_url,
+            fd_team_id=t.fd_team_id,
+            sportapi_team_id=t.sportapi_team_id,
+        )
+        for t in teams
+    ]
 
 
 @router.get(
@@ -31,7 +168,7 @@ router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["teams & dashb
 def search_teams(
     q: str = Query(default="", description="Search query string"),
     workspace: ClubWorkspace = Depends(get_current_workspace),
-    provider: FootballDataProvider = Depends(get_football_provider),
+    provider: FootballDataProvider = Depends(get_workspace_provider),
 ) -> list[TeamSearchResult]:
     """Search available football teams from the data provider.
 
@@ -46,6 +183,7 @@ def search_teams(
             country=t.country,
             league_id=t.league_id,
             league_name=t.league_name,
+            badge_url=t.badge_url,
         )
         for t in teams
     ]
@@ -87,8 +225,9 @@ def set_tracked_team(
     payload: TrackedTeamCreate,
     workspace: ClubWorkspace = Depends(get_current_workspace),
     db: Session = Depends(get_db),
-    provider: FootballDataProvider = Depends(get_football_provider),
+    provider: FootballDataProvider = Depends(get_workspace_provider),
 ) -> TrackedTeam:
+
     """Select and store the team to track for this workspace.
 
     If a team is already tracked, it updates the tracked club details.
@@ -108,9 +247,13 @@ def set_tracked_team(
         .first()
     )
 
+    active_prov_name = provider.provider_name
+
     if existing:
-        existing.provider_name = payload.provider_name
+        existing.provider_name = active_prov_name
         existing.provider_team_id = payload.provider_team_id
+        existing.fd_team_id = payload.fd_team_id or (payload.provider_team_id if payload.provider_team_id.isdigit() else None)
+        existing.sportapi_team_id = payload.sportapi_team_id
         existing.team_name = payload.team_name
         existing.league_id = payload.league_id or (provider_team.league_id if provider_team else None)
         existing.country = payload.country or (provider_team.country if provider_team else None)
@@ -118,8 +261,10 @@ def set_tracked_team(
     else:
         tracked = TrackedTeam(
             workspace_id=workspace.id,
-            provider_name=payload.provider_name,
+            provider_name=active_prov_name,
             provider_team_id=payload.provider_team_id,
+            fd_team_id=payload.fd_team_id or (payload.provider_team_id if payload.provider_team_id.isdigit() else None),
+            sportapi_team_id=payload.sportapi_team_id,
             team_name=payload.team_name,
             league_id=payload.league_id or (provider_team.league_id if provider_team else None),
             country=payload.country or (provider_team.country if provider_team else None),
@@ -129,7 +274,47 @@ def set_tracked_team(
 
     db.commit()
     db.refresh(tracked)
+
+    # 1. Automatically register dedicated RSS sources for this specific club
+    try:
+        from app.services.news_service import discover_and_save_club_sources
+        discover_and_save_club_sources(db, workspace)
+    except Exception:
+        pass
+
+    # 2. Automatically sync initial scheduled fixtures & recent results for this club
+    try:
+        from app.core.config import settings
+        from app.providers.football_data_org import FootballDataOrgProvider
+
+        fixtures = []
+        results = []
+
+        fd_key = getattr(current_user, "football_data_key", None) or settings.FOOTBALL_DATA_API_KEY
+        if fd_key and fd_key.strip() and tracked.fd_team_id and tracked.fd_team_id.isdigit():
+            try:
+                fd_p = FootballDataOrgProvider(api_key=fd_key.strip())
+                fixtures = fd_p.get_team_fixtures(tracked.fd_team_id)
+                results = fd_p.get_team_recent_results(tracked.fd_team_id)
+            except Exception:
+                pass
+
+        if not fixtures:
+            target_id = tracked.sportapi_team_id or tracked.provider_team_id
+            fixtures = provider.get_team_fixtures(target_id)
+        if not results:
+            target_id = tracked.sportapi_team_id or tracked.provider_team_id
+            results = provider.get_team_recent_results(target_id)
+
+        for f in fixtures[:3]:
+            sync_or_create_match(db, workspace.id, f)
+        for r in results[:3]:
+            sync_or_create_match(db, workspace.id, r)
+    except Exception:
+        pass
+
     return tracked
+
 
 
 @router.get(
@@ -140,7 +325,8 @@ def set_tracked_team(
 def get_dashboard(
     workspace: ClubWorkspace = Depends(get_current_workspace),
     db: Session = Depends(get_db),
-    provider: FootballDataProvider = Depends(get_football_provider),
+    provider: FootballDataProvider = Depends(get_workspace_provider),
+    current_user: User = Depends(get_current_user),
 ) -> DashboardResponse:
     """Return dashboard summary including tracked team, next fixture, recent result,
 
@@ -162,8 +348,47 @@ def get_dashboard(
     recent_summaries: list[MatchSummary] = []
 
     if tracked:
+        fixtures = []
+        results = []
+
+        now = datetime.now(timezone.utc)
+        last_sync = _DASHBOARD_SYNC_TIMESTAMP.get(workspace.id)
+        cached_count = (
+            db.query(Match)
+            .filter(Match.workspace_id == workspace.id)
+            .count()
+        )
+        should_fetch_from_provider = (
+            cached_count == 0
+            or not last_sync
+            or (now - last_sync).total_seconds() > 7200  # 2 hours
+        )
+
+        if should_fetch_from_provider:
+            # 1. Fetch via Football-Data.org if fd_team_id and key are available
+            from app.core.config import settings
+            from app.providers.football_data_org import FootballDataOrgProvider
+
+            fd_key = getattr(current_user, "football_data_key", None) or settings.FOOTBALL_DATA_API_KEY
+            if fd_key and fd_key.strip() and tracked.fd_team_id and tracked.fd_team_id.isdigit():
+                try:
+                    fd_p = FootballDataOrgProvider(api_key=fd_key.strip())
+                    fixtures = fd_p.get_team_fixtures(tracked.fd_team_id)
+                    results = fd_p.get_team_recent_results(tracked.fd_team_id)
+                except Exception:
+                    pass
+
+            # 2. Fallback to SportAPI or active provider with sportapi_team_id
+            if not fixtures:
+                target_id = tracked.sportapi_team_id or tracked.provider_team_id
+                fixtures = provider.get_team_fixtures(target_id)
+            if not results:
+                target_id = tracked.sportapi_team_id or tracked.provider_team_id
+                results = provider.get_team_recent_results(target_id)
+
+            _DASHBOARD_SYNC_TIMESTAMP[workspace.id] = now
+
         # Sync & aggregate upcoming fixtures (up to 3)
-        fixtures = provider.get_team_fixtures(tracked.provider_team_id)
         for f in fixtures[:3]:
             db_m = sync_or_create_match(db, workspace.id, f)
             m_sum = MatchSummary(
@@ -178,9 +403,31 @@ def get_dashboard(
             upcoming_summaries.append(m_sum)
         if upcoming_summaries:
             next_fix_summary = upcoming_summaries[0]
+        else:
+            # Fallback to database fixtures if provider returned empty
+            db_fixtures = (
+                db.query(Match)
+                .filter(Match.workspace_id == workspace.id, Match.status == "scheduled")
+                .order_by(Match.kickoff_time.asc())
+                .limit(3)
+                .all()
+            )
+            for db_m in db_fixtures:
+                upcoming_summaries.append(
+                    MatchSummary(
+                        id=str(db_m.id),
+                        home_team=db_m.home_team,
+                        away_team=db_m.away_team,
+                        kickoff_time=db_m.kickoff_time,
+                        status=db_m.status,
+                        league_name=db_m.league_name,
+                        venue=db_m.venue,
+                    )
+                )
+            if upcoming_summaries:
+                next_fix_summary = upcoming_summaries[0]
 
         # Sync & aggregate recent results (up to 3)
-        results = provider.get_team_recent_results(tracked.provider_team_id)
         for r in results[:3]:
             db_r = sync_or_create_match(db, workspace.id, r)
             r_sum = MatchSummary(
@@ -197,9 +444,41 @@ def get_dashboard(
             recent_summaries.append(r_sum)
         if recent_summaries:
             recent_res_summary = recent_summaries[0]
+        else:
+            # Fallback to database results if provider returned empty
+            db_results = (
+                db.query(Match)
+                .filter(Match.workspace_id == workspace.id, Match.status == "finished")
+                .order_by(Match.kickoff_time.desc())
+                .limit(3)
+                .all()
+            )
+            for db_r in db_results:
+                recent_summaries.append(
+                    MatchSummary(
+                        id=str(db_r.id),
+                        home_team=db_r.home_team,
+                        away_team=db_r.away_team,
+                        kickoff_time=db_r.kickoff_time,
+                        status=db_r.status,
+                        home_score=db_r.home_score,
+                        away_score=db_r.away_score,
+                        league_name=db_r.league_name,
+                        venue=db_r.venue,
+                    )
+                )
+            if recent_summaries:
+                recent_res_summary = recent_summaries[0]
 
         # Live match
-        live = provider.get_live_match_for_team(tracked.provider_team_id)
+        target_id = tracked.sportapi_team_id or tracked.provider_team_id
+        live = None
+        if target_id:
+            try:
+                live = provider.get_live_match_for_team(target_id)
+            except Exception:
+                live = None
+
         if live:
             db_live = sync_or_create_match(db, workspace.id, live)
             live_match_summary = MatchSummary(
@@ -214,6 +493,30 @@ def get_dashboard(
                 league_name=db_live.league_name,
                 venue=db_live.venue,
             )
+        else:
+            # Fallback to database if provider returns no active live match at this exact moment
+            db_live = (
+                db.query(Match)
+                .filter(
+                    Match.workspace_id == workspace.id,
+                    Match.status.in_(["live", "halftime"]),
+                )
+                .order_by(Match.kickoff_time.desc())
+                .first()
+            )
+            if db_live:
+                live_match_summary = MatchSummary(
+                    id=str(db_live.id),
+                    home_team=db_live.home_team,
+                    away_team=db_live.away_team,
+                    kickoff_time=db_live.kickoff_time,
+                    status=db_live.status,
+                    home_score=db_live.home_score,
+                    away_score=db_live.away_score,
+                    minute=db_live.minute,
+                    league_name=db_live.league_name,
+                    venue=db_live.venue,
+                )
 
     drafts_count = (
         db.query(PostDraft)

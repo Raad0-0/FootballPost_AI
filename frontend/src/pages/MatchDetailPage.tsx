@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getMatch } from "../api/matches";
+import { getMatch, fetchMatchNow } from "../api/matches";
 import { getWorkspace } from "../api/workspaces";
 import { generateAIPost } from "../api/newsAi";
 import { createDraft, getDrafts } from "../api/drafts";
@@ -41,6 +41,42 @@ export const MatchDetailPage: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [savedKey, setSavedKey] = useState<string | null>(null);
 
+  // Manual Fetch Now State
+  const [fetchingLive, setFetchingLive] = useState(false);
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
+  const [fetchMessage, setFetchMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cooldownRemaining <= 0) return;
+    const interval = setInterval(() => {
+      setCooldownRemaining((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [cooldownRemaining]);
+
+  const handleManualFetch = async () => {
+    if (!workspaceId || !matchId || fetchingLive || cooldownRemaining > 0) return;
+    setFetchingLive(true);
+    setFetchMessage("Syncing with live provider...");
+    try {
+      const res = await fetchMatchNow(workspaceId, matchId);
+      const updatedMatch = await getMatch(workspaceId, matchId);
+      setMatch(updatedMatch);
+      setFetchMessage(res.message || "Match center updated");
+      setCooldownRemaining(45);
+      setTimeout(() => setFetchMessage(null), 6000);
+    } catch (err: any) {
+      setFetchMessage(err.message || "Could not refresh match");
+      const matchCooldown = err.message?.match(/wait (\d+) seconds/i);
+      if (matchCooldown) {
+        setCooldownRemaining(parseInt(matchCooldown[1], 10));
+      }
+      setTimeout(() => setFetchMessage(null), 5000);
+    } finally {
+      setFetchingLive(false);
+    }
+  };
+
   useEffect(() => {
     if (!workspaceId || !matchId) return;
     setLoading(true);
@@ -60,26 +96,21 @@ export const MatchDetailPage: React.FC = () => {
         setExistingDrafts(matchDrafts);
 
         // Auto-select initial mode
-        if (m.events && m.events.length > 0) {
+        if (m.status === "finished") {
+          setPostMode("analysis");
+          setRightTab("analysis");
+          setSelectedEvent(null);
+        } else if (m.events && m.events.length > 0) {
           setSelectedEvent(m.events[0]);
           setPostMode("event");
           setRightTab("moments");
-        } else if (m.status === "finished") {
-          setPostMode("analysis");
-          setRightTab("analysis");
         } else {
           setPostMode("fixture");
           setRightTab(m.lineups ? "lineups" : "moments");
         }
 
-        // If existing drafts exist for this match, populate preview
-        if (matchDrafts.length > 0) {
-          setVariations({
-            short: matchDrafts[0].content,
-            story: matchDrafts[0].content,
-            discussion: matchDrafts[0].content,
-          });
-        }
+        // Reset variations on match change so fresh draft can be generated
+        setVariations(null);
       })
       .catch((err) => setError(err.message || "Failed to load match details"))
       .finally(() => setLoading(false));
@@ -92,12 +123,26 @@ export const MatchDetailPage: React.FC = () => {
     setVariations(null); // Reset to prompt generate
   };
 
-  const matchMinute = match?.minute || 0;
+  const hasHalfTimeMilestone = Boolean(
+    match?.events?.some((e) => e.event_type === "halftime")
+  );
   const isHalfTimeEligible = Boolean(
-    match && (match.status === "finished" || match.status === "halftime" || (match.status === "live" && matchMinute >= 45))
+    match && (
+      match.status === "halftime" ||
+      match.status === "finished" ||
+      hasHalfTimeMilestone ||
+      (match.status === "live" && (match.minute || 0) > 45)
+    )
+  );
+
+  const hasFullTimeMilestone = Boolean(
+    match?.events?.some((e) => e.event_type === "fulltime")
   );
   const isFullTimeEligible = Boolean(
-    match && (match.status === "finished" || matchMinute >= 90)
+    match && (
+      match.status === "finished" ||
+      hasFullTimeMilestone
+    )
   );
 
   const handleSelectMode = (mode: "fulltime" | "halftime" | "fixture" | "lineup" | "analysis") => {
@@ -125,6 +170,28 @@ export const MatchDetailPage: React.FC = () => {
     let contextType = "fixture";
     let contextData: Record<string, any> = {};
 
+    const wsName = (workspace?.workspace_name || "").toLowerCase();
+    const awayLower = (match.away_team || "").toLowerCase();
+    const homeLower = (match.home_team || "").toLowerCase();
+
+    const isHomeOurClub = Boolean(
+      (wsName && homeLower && wsName.includes(homeLower)) ||
+      (wsName.includes("southampton") && homeLower.includes("southampton")) ||
+      (wsName.includes("wolves") && homeLower.includes("wolverhampton")) ||
+      (wsName.includes("wolverhampton") && homeLower.includes("wolverhampton"))
+    );
+
+    const isAwayOurClub = !isHomeOurClub && Boolean(
+      (wsName && awayLower && wsName.includes(awayLower)) ||
+      (wsName && awayLower && awayLower.split(" ")[0].length > 3 && wsName.includes(awayLower.split(" ")[0])) ||
+      (wsName.includes("southampton") && awayLower.includes("southampton")) ||
+      (wsName.includes("wolves") && awayLower.includes("wolverhampton")) ||
+      (wsName.includes("wolverhampton") && awayLower.includes("wolverhampton"))
+    );
+
+    const ourClub = isAwayOurClub ? match.away_team : match.home_team;
+    const oppClub = isAwayOurClub ? match.home_team : match.away_team;
+
     if (activeMode === "lineup") {
       contextType = "lineup";
       const lineups = match.lineups;
@@ -133,12 +200,12 @@ export const MatchDetailPage: React.FC = () => {
       const targetBench = isHome ? lineups?.home_bench : lineups?.away_bench;
       const targetNews = isHome ? lineups?.home_team_news : lineups?.away_team_news;
       const formation = isHome ? (lineups?.home_formation || "4-3-3") : (lineups?.away_formation || "4-2-3-1");
-      const teamName = isHome ? match.home_team : match.away_team;
-      const oppName = isHome ? match.away_team : match.home_team;
 
       contextData = {
-        team: teamName,
-        opponent: oppName,
+        club: ourClub,
+        team: ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
         formation: formation,
         is_confirmed: lineups?.is_confirmed,
         starting_xi: targetXI?.map((p) => `#${p.number} ${p.name} (${p.pos}${p.captain ? " - C" : ""})`).join(", ") || "",
@@ -146,58 +213,153 @@ export const MatchDetailPage: React.FC = () => {
         changes: targetNews?.starting_changes?.join("; ") || "",
         missing: targetNews?.missing_players?.join("; ") || "",
         tactics: targetNews?.tactical_notes || "",
-        venue: match.venue || "Stadium",
+        venue: match.venue || (!isAwayOurClub ? "Home Stadium" : "Away"),
         league: match.league_name || "League",
       };
     } else if (activeMode === "event" && selectedEvent) {
-      contextType = selectedEvent.event_type;
+      const isInj = selectedEvent.event_type === "injury";
+      contextType = isInj ? "injury" : selectedEvent.event_type;
       contextData = {
-        event_type: selectedEvent.event_type,
+        club: ourClub,
+        event_type: isInj ? "injury" : selectedEvent.event_type,
         player: selectedEvent.player_name || "Star Player",
-        team: selectedEvent.team_name || match.home_team,
+        team: selectedEvent.team_name || ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
         minute: selectedEvent.minute || "Live",
-        score: `${match.home_score ?? 0} - ${match.away_score ?? 0}`,
+        score: `${match.home_score ?? 0} - ${match.away_score ?? 0} (${match.home_team} vs ${match.away_team})`,
         match: `${match.home_team} vs ${match.away_team}`,
         detail: selectedEvent.event_detail || "",
+        venue: match.venue || "Stadium",
       };
     } else if (activeMode === "halftime") {
       contextType = "halftime";
+      const allEvents = match.events || [];
+      const htIdx = allEvents.findIndex((e) => e.event_type === "halftime");
+      const firstHalfEvents = htIdx !== -1 ? allEvents.slice(0, htIdx) : allEvents.filter((e) => !e.minute || e.minute <= 45);
+
+      const htMilestone = htIdx !== -1 ? allEvents[htIdx] : null;
+      let htScore = `${match.home_score ?? 0} - ${match.away_score ?? 0}`;
+      if (htMilestone?.event_detail) {
+        const m = htMilestone.event_detail.match(/(\d+)\s*-\s*(\d+)/);
+        if (m) htScore = `${m[1]} - ${m[2]}`;
+      }
+
+      const formattedKeyMoments = firstHalfEvents.map((e) => {
+        const minStr = e.minute ? `${e.minute}’ ` : "";
+        if (e.event_type === "goal") return `⚽ ${minStr}Goal by ${e.player_name} (${e.team_name || "Club"})`;
+        if (e.event_type === "injury") return `🚨 ${minStr}Injury Concern: ${e.player_name} (${e.event_detail || "forced off"})`;
+        if (e.event_type.includes("card")) return `🟨 ${minStr}Card: ${e.player_name} (${e.team_name || ""})`;
+        if (e.event_type === "substitution" || e.event_type === "sub") return `🔄 ${minStr}Sub: ${e.player_name} ${e.event_detail ? `[${e.event_detail}]` : ""}`.trim();
+        return `⚡ ${minStr}${e.player_name || e.event_type}${e.event_detail ? `: ${e.event_detail}` : ""}`;
+      });
+
+      const goalsList = firstHalfEvents.filter((e) => e.event_type === "goal").map((e) => `${e.player_name} (${e.minute}’)`).join(", ");
+
       contextData = {
-        team: match.home_team,
-        opponent: match.away_team,
+        club: ourClub,
+        team: ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
         match: `${match.home_team} vs ${match.away_team}`,
-        score: `${match.home_score ?? 0} - ${match.away_score ?? 0}`,
+        score: `${htScore} (${match.home_team} vs ${match.away_team})`,
         league: match.league_name || "League Match",
-        events: match.events?.filter(e => (e.minute || 0) <= 45).map(e => `${e.minute}' ${e.player_name} (${e.event_type})`).join(", ") || "",
+        goals: goalsList || "None",
+        key_moments_summary: formattedKeyMoments.join("\n") || "No major incidents in first half.",
+        first_half_events: formattedKeyMoments.join("; ") || "No major incidents in first half.",
+        first_half_events_list: formattedKeyMoments,
+        phase: "First Half Summary & Complete Key Moments Breakdown",
       };
     } else if (activeMode === "analysis") {
       contextType = "analysis";
+      const allEvents = match.events || [];
+      const htIdx = allEvents.findIndex((e) => e.event_type === "halftime");
+      const ftIdx = allEvents.findIndex((e) => e.event_type === "fulltime");
+
+      const firstHalfEvents = htIdx !== -1 ? allEvents.slice(0, htIdx) : allEvents.filter((e) => !e.minute || e.minute <= 45);
+      const secondHalfEvents = htIdx !== -1
+        ? allEvents.slice(htIdx + 1, ftIdx !== -1 ? ftIdx : undefined)
+        : allEvents.filter((e) => e.minute && e.minute > 45);
+
+      const formattedHTMoments = firstHalfEvents.map((e) => {
+        const minStr = e.minute ? `${e.minute}’ ` : "";
+        if (e.event_type === "goal") return `⚽ ${minStr}Goal by ${e.player_name} (${e.team_name || "Goal"})`;
+        if (e.event_type === "injury") return `🚨 ${minStr}Injury Concern: ${e.player_name} (${e.event_detail || "forced off"})`;
+        if (e.event_type.includes("card")) return `🟨 ${minStr}Card: ${e.player_name} (${e.team_name || ""})`;
+        if (e.event_type === "substitution" || e.event_type === "sub") return `🔄 ${minStr}Sub: ${e.player_name} ${e.event_detail ? `[${e.event_detail}]` : ""}`.trim();
+        return `⚡ ${minStr}${e.player_name || e.event_type}${e.event_detail ? `: ${e.event_detail}` : ""}`;
+      });
+
+      const formattedFTMoments = secondHalfEvents.map((e) => {
+        const minStr = e.minute ? `${e.minute}’ ` : "";
+        if (e.event_type === "goal") return `⚽ ${minStr}Goal by ${e.player_name} (${e.team_name || "Goal"})`;
+        if (e.event_type === "injury") return `🚨 ${minStr}Injury: ${e.player_name} (${e.event_detail || "forced off"})`;
+        if (e.event_type.includes("card")) return `🟥 ${minStr}Card: ${e.player_name} (${e.team_name || ""})`;
+        if (e.event_type === "substitution" || e.event_type === "sub") return `🔄 ${minStr}Sub: ${e.player_name} ${e.event_detail ? `[${e.event_detail}]` : ""}`.trim();
+        return `⚡ ${minStr}${e.player_name || e.event_type}${e.event_detail ? `: ${e.event_detail}` : ""}`;
+      });
+
       const analysis = match.analysis;
+      const keyStats = analysis?.key_stats || null;
+
       contextData = {
-        team: match.home_team,
-        opponent: match.away_team,
-        score: `${match.home_score ?? 0} - ${match.away_score ?? 0}`,
-        man_of_the_match: analysis?.man_of_the_match || "Key Player",
-        rating: analysis?.rating || "8.8/10",
+        club: ourClub,
+        team: ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
+        match: `${match.home_team} vs ${match.away_team}`,
+        score: `${match.home_score ?? 0} - ${match.away_score ?? 0} (${match.home_team} vs ${match.away_team})`,
+        halftime_key_moments: formattedHTMoments.join("\n") || "No major incidents in first half.",
+        fulltime_second_half_moments: formattedFTMoments.join("\n") || "No major incidents in second half.",
+        all_key_moments: [...formattedHTMoments, ...formattedFTMoments].join("\n") || "No major incidents recorded.",
+        has_stats: Boolean(keyStats && Object.keys(keyStats).length > 0),
+        stats: keyStats,
+        man_of_the_match: analysis?.man_of_the_match || (allEvents.find((e) => e.event_type === "goal")?.player_name || `${ourClub} Key Player`),
+        tactical_takeaways: analysis?.tactical_takeaways?.join("; ") || "",
         summary: analysis?.summary || `Full-time tactical review: ${match.home_team} ${match.home_score ?? 0}-${match.away_score ?? 0} ${match.away_team}`,
-        key_stats: analysis?.key_stats || { possession: "58% - 42%", shots: "16 - 8", xg: "2.4 - 0.8" },
-        takeaways: analysis?.tactical_takeaways?.join("; ") || "",
-        impact: analysis?.season_impact || "Key 3 points secured.",
+        phase: "Full Match Comprehensive Tactical Analysis (First Half + Second Half)",
       };
     } else if (activeMode === "fulltime") {
       contextType = "fulltime";
+      const allEvents = match.events || [];
+      const htIdx = allEvents.findIndex((e) => e.event_type === "halftime");
+      const ftIdx = allEvents.findIndex((e) => e.event_type === "fulltime");
+      const secondHalfEvents = htIdx !== -1
+        ? allEvents.slice(htIdx + 1, ftIdx !== -1 ? ftIdx : undefined)
+        : allEvents.filter((e) => e.minute && e.minute > 45);
+
+      const formattedSecondHalf = secondHalfEvents.map((e) => {
+        const minStr = e.minute ? `${e.minute}’ ` : "";
+        if (e.event_type === "goal") return `⚽ ${minStr}Goal by ${e.player_name} (${e.team_name || "Goal"})`;
+        if (e.event_type === "injury") return `🚨 ${minStr}Injury: ${e.player_name} (${e.event_detail || "forced off"})`;
+        if (e.event_type.includes("card")) return `🟥 ${minStr}Dismissal: ${e.player_name} (${e.team_name || ""})`;
+        if (e.event_type === "substitution" || e.event_type === "sub") return `🔄 ${minStr}Sub: ${e.player_name} ${e.event_detail ? `[${e.event_detail}]` : ""}`.trim();
+        return `⚡ ${minStr}${e.player_name || e.event_type}${e.event_detail ? `: ${e.event_detail}` : ""}`;
+      });
+
       contextData = {
+        club: ourClub,
+        team: ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
         match: `${match.home_team} vs ${match.away_team}`,
-        score: `${match.home_score ?? 0} - ${match.away_score ?? 0}`,
+        score: `${match.home_score ?? 0} - ${match.away_score ?? 0} (${match.home_team} vs ${match.away_team})`,
         league: match.league_name || "League Match",
-        events: match.events?.map((e) => `${e.minute}' ${e.player_name} (${e.event_type})`).join(", ") || "",
+        later_key_moments: formattedSecondHalf.join("\n") || "Second half whistle blown.",
+        key_moments_summary: formattedSecondHalf.join("\n") || "Second half whistle blown.",
+        all_match_goals: allEvents.filter((e) => e.event_type === "goal").map((e) => `${e.minute ? `${e.minute}’ ` : ""}${e.player_name} (${e.team_name || ""})`).join(", ") || "",
+        phase: "Full Time Result & Second Half Wrap",
       };
     } else {
       contextType = "fixture";
       contextData = {
+        club: ourClub,
+        team: ourClub,
+        opponent: oppClub,
+        is_home: !isAwayOurClub,
         match: `${match.home_team} vs ${match.away_team}`,
         kickoff_time: match.kickoff_time,
-        venue: match.venue || "Stadium",
+        venue: match.venue || (!isAwayOurClub ? "Home Stadium" : "Away"),
         league: match.league_name || "League",
       };
     }
@@ -294,18 +456,21 @@ export const MatchDetailPage: React.FC = () => {
   if (postMode === "event" && selectedEvent) {
     const isGoal = selectedEvent.event_type === "goal";
     const isCard = selectedEvent.event_type.includes("card");
-    const isSub = selectedEvent.event_type === "substitution" || selectedEvent.event_type === "sub";
-    focusIcon = isGoal ? "⚽" : isCard ? "🟨" : isSub ? "🔄" : "⚡";
+    const isInjury = selectedEvent.event_type === "injury";
+    const isSub = !isInjury && (selectedEvent.event_type === "substitution" || selectedEvent.event_type === "sub");
+    focusIcon = isGoal ? "⚽" : isCard ? "🟨" : isInjury ? "🚨" : isSub ? "🔄" : "⚡";
     focusTitle = `${selectedEvent.minute ? `${selectedEvent.minute}’ ` : ""}${selectedEvent.player_name || selectedEvent.team_name || "Match Event"}`;
-    focusBadge = isGoal ? "GOAL ALERT" : isCard ? "CARD DISMISSAL" : isSub ? "TACTICAL SUBSTITUTION" : "KEY EVENT";
+    focusBadge = isGoal ? "GOAL ALERT" : isCard ? "CARD DISMISSAL" : isInjury ? "INJURY CONCERN" : isSub ? "TACTICAL SUBSTITUTION" : "KEY EVENT";
     focusSub = selectedEvent.event_detail || `${match.home_team} vs ${match.away_team} (${match.home_score ?? 0} - ${match.away_score ?? 0})`;
     focusGradient = isGoal
       ? "from-emerald-950/90 via-slate-900 to-emerald-900/40 border-emerald-500/70 text-emerald-300"
       : isCard
         ? "from-amber-950/90 via-slate-900 to-amber-900/40 border-amber-500/70 text-amber-300"
-        : isSub
-          ? "from-cyan-950/90 via-slate-900 to-cyan-900/40 border-cyan-500/70 text-cyan-300"
-          : "from-indigo-950/90 via-slate-900 to-indigo-900/40 border-indigo-500/70 text-indigo-300";
+        : isInjury
+          ? "from-rose-950/90 via-slate-900 to-rose-900/40 border-rose-500/70 text-rose-300"
+          : isSub
+            ? "from-cyan-950/90 via-slate-900 to-cyan-900/40 border-cyan-500/70 text-cyan-300"
+            : "from-indigo-950/90 via-slate-900 to-indigo-900/40 border-indigo-500/70 text-indigo-300";
   } else if (postMode === "lineup") {
     const isConf = match.lineups?.is_confirmed;
     focusIcon = "📋";
@@ -316,10 +481,17 @@ export const MatchDetailPage: React.FC = () => {
       ? "from-emerald-950/90 via-slate-900 to-teal-900/40 border-emerald-500/70 text-emerald-300"
       : "from-amber-950/90 via-slate-900 to-orange-900/40 border-amber-500/70 text-amber-300";
   } else if (postMode === "halftime") {
+    const allEvents = match.events || [];
+    const htMilestone = allEvents.find((e) => e.event_type === "halftime");
+    let htScore = `${match.home_score ?? 0} - ${match.away_score ?? 0}`;
+    if (htMilestone?.event_detail) {
+      const m = htMilestone.event_detail.match(/(\d+)\s*-\s*(\d+)/);
+      if (m) htScore = `${m[1]} - ${m[2]}`;
+    }
     focusIcon = "⏱️";
-    focusTitle = `Half-Time Score & Tactical Wrap (${match.home_score ?? 0} - ${match.away_score ?? 0})`;
+    focusTitle = `Half-Time Score & Tactical Wrap (${htScore})`;
     focusBadge = "HALF-TIME SUMMARY";
-    focusSub = `${match.home_team} vs ${match.away_team} • 45 Minutes Played`;
+    focusSub = `${match.home_team} vs ${match.away_team} • Half-Time Interval`;
     focusGradient = "from-indigo-950/90 via-slate-900 to-purple-900/40 border-indigo-500/70 text-indigo-300";
   } else if (postMode === "fulltime") {
     focusIcon = "🏁";
@@ -329,9 +501,11 @@ export const MatchDetailPage: React.FC = () => {
     focusGradient = "from-purple-950/90 via-slate-900 to-pink-900/40 border-purple-500/70 text-purple-300";
   } else if (postMode === "analysis") {
     focusIcon = "📊";
-    focusTitle = `Full Game Tactical Analysis & Ratings`;
+    focusTitle = "Full Game Tactical Analysis & Review";
     focusBadge = "TACTICAL GAME ANALYSIS";
-    focusSub = `Man of the Match: ${match.analysis?.man_of_the_match || "MVP"} • Rating: ${match.analysis?.rating || "8.8/10"}`;
+    const motmPart = match.analysis?.man_of_the_match ? `Man of the Match: ${match.analysis.man_of_the_match}` : "Full 90' Breakdown";
+    const ratingPart = match.analysis?.rating ? ` • Rating: ${match.analysis.rating}` : "";
+    focusSub = `${motmPart}${ratingPart}`;
     focusGradient = "from-cyan-950/90 via-slate-900 to-blue-900/40 border-cyan-400/80 text-cyan-200";
   }
 
@@ -618,7 +792,12 @@ export const MatchDetailPage: React.FC = () => {
                 {match.venue || "Stadium"}
               </span>
 
-              {isLive ? (
+              {match.status === "halftime" ? (
+                <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold uppercase text-[11px] animate-pulse">
+                  <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+                  HALF-TIME (45’)
+                </span>
+              ) : isLive ? (
                 <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-bold uppercase text-[11px] animate-pulse">
                   <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                   LIVE {match.minute ? `${match.minute}’` : ""}
@@ -652,6 +831,37 @@ export const MatchDetailPage: React.FC = () => {
                 <div className="text-[10px] text-gray-400 uppercase font-semibold">Away</div>
               </div>
             </div>
+
+            {/* Live Refresh / Fetch Now Bar */}
+            <div className="pt-3 border-t border-gray-700/60 flex items-center justify-between gap-3">
+              <span className="text-[11px] text-gray-400 truncate">
+                {fetchMessage || (match.status === "halftime" ? "⏸️ Half-Time interval" : isLive ? "🟢 Live tracking active" : "Match center synced")}
+              </span>
+
+              <button
+                type="button"
+                onClick={handleManualFetch}
+                disabled={fetchingLive || cooldownRemaining > 0}
+                className="py-1.5 px-3 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-indigo-200 text-xs font-bold transition flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                {fetchingLive ? (
+                  <>
+                    <svg className="animate-spin h-3.5 w-3.5 text-indigo-300" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+                    </svg>
+                    <span>Fetching...</span>
+                  </>
+                ) : cooldownRemaining > 0 ? (
+                  <span>⏳ Cooldown ({cooldownRemaining}s)</span>
+                ) : (
+                  <>
+                    <span>⚡</span>
+                    <span>Fetch Now</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Key Moments & Lineups Container */}
@@ -676,23 +886,25 @@ export const MatchDetailPage: React.FC = () => {
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setRightTab("lineups")}
-                  className={`pb-1 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${rightTab === "lineups"
-                      ? "border-indigo-500 text-white"
-                      : "border-transparent text-gray-400 hover:text-gray-200"
-                    }`}
-                >
-                  <span>📋</span>
-                  <span>Lineups</span>
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold border ${match.lineups?.is_confirmed
-                      ? "bg-emerald-900/50 text-emerald-300 border-emerald-500/30"
-                      : "bg-amber-900/50 text-amber-300 border-amber-500/30"
-                    }`}>
-                    {match.lineups?.is_confirmed ? "Official" : "45m Drop"}
-                  </span>
-                </button>
+                {match.lineups && (
+                  <button
+                    type="button"
+                    onClick={() => setRightTab("lineups")}
+                    className={`pb-1 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${rightTab === "lineups"
+                        ? "border-indigo-500 text-white"
+                        : "border-transparent text-gray-400 hover:text-gray-200"
+                      }`}
+                  >
+                    <span>📋</span>
+                    <span>Lineups</span>
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold border ${match.lineups.is_confirmed
+                        ? "bg-emerald-900/50 text-emerald-300 border-emerald-500/30"
+                        : "bg-amber-900/50 text-amber-300 border-amber-500/30"
+                      }`}>
+                      {match.lineups.is_confirmed ? "Official" : "45m Drop"}
+                    </span>
+                  </button>
+                )}
 
                 {isFinished && (
                   <button
@@ -727,21 +939,23 @@ export const MatchDetailPage: React.FC = () => {
                 >
                   🏟️ Pre-Match
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectMode("lineup")}
-                  className={`py-1.5 px-2 rounded-xl text-xs font-bold border transition text-center truncate ${postMode === "lineup"
-                      ? "bg-indigo-600 border-indigo-500 text-white shadow"
-                      : "bg-gray-900/60 border-gray-700 text-gray-300 hover:text-white"
-                    }`}
-                >
-                  📋 Lineup
-                </button>
+                {match.lineups && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMode("lineup")}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-bold border transition text-center truncate ${postMode === "lineup"
+                        ? "bg-indigo-600 border-indigo-500 text-white shadow"
+                        : "bg-gray-900/60 border-gray-700 text-gray-300 hover:text-white"
+                      }`}
+                  >
+                    📋 Lineup
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!isHalfTimeEligible}
                   onClick={() => handleSelectMode("halftime")}
-                  title={!isHalfTimeEligible ? "Available once match reaches 45' / Half-Time" : "Draft Half-Time Summary"}
+                  title={!isHalfTimeEligible ? "Unlocks when referee blows for Half-Time (HT)" : "Draft Half-Time Summary"}
                   className={`py-1.5 px-2 rounded-xl text-xs font-bold border transition text-center truncate ${!isHalfTimeEligible
                       ? "opacity-35 cursor-not-allowed bg-gray-900/40 border-gray-800 text-gray-500"
                       : postMode === "halftime"
@@ -755,7 +969,7 @@ export const MatchDetailPage: React.FC = () => {
                   type="button"
                   disabled={!isFullTimeEligible}
                   onClick={() => handleSelectMode("fulltime")}
-                  title={!isFullTimeEligible ? "Available once match reaches 90' / Full-Time" : "Draft Full-Time Result Wrap"}
+                  title={!isFullTimeEligible ? "Unlocks when referee blows for Full-Time (FT)" : "Draft Full-Time Result Wrap"}
                   className={`py-1.5 px-2 rounded-xl text-xs font-bold border transition text-center truncate ${!isFullTimeEligible
                       ? "opacity-35 cursor-not-allowed bg-gray-900/40 border-gray-800 text-gray-500"
                       : postMode === "fulltime"
@@ -777,7 +991,7 @@ export const MatchDetailPage: React.FC = () => {
                     }`}
                 >
                   <span>📊</span>
-                  <span>Full Game Tactical Analysis & Ratings Post</span>
+                  <span>Full Game Tactical Analysis & Review Post</span>
                 </button>
               )}
             </div>
@@ -792,9 +1006,84 @@ export const MatchDetailPage: React.FC = () => {
                 ) : (
                   <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
                     {match.events.map((evt) => {
+                      if (evt.event_type === "halftime") {
+                        const isHTActive = postMode === "halftime";
+                        return (
+                          <div
+                            key={evt.id}
+                            onClick={() => {
+                              setSelectedEvent(null);
+                              setPostMode("halftime");
+                              setVariations(null);
+                              setRightTab("moments");
+                            }}
+                            className={`py-2.5 px-3.5 rounded-xl border cursor-pointer transition flex items-center justify-between shadow-sm ${
+                              isHTActive
+                                ? "bg-amber-950/80 border-amber-500 ring-1 ring-amber-500 text-amber-200"
+                                : "bg-gradient-to-r from-amber-950/40 via-gray-900 to-amber-950/30 border-amber-600/40 hover:border-amber-500 text-amber-300"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-base p-1 rounded-lg bg-amber-500/20">⏱️</span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-black uppercase tracking-wide truncate">
+                                  HALF-TIME BREAK
+                                </div>
+                                <div className="text-[10px] text-amber-300/70 truncate">
+                                  {evt.event_detail || "Whistle Blown"}
+                                </div>
+                              </div>
+                            </div>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                              isHTActive ? "bg-amber-500 text-black font-extrabold" : "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                            }`}>
+                              {isHTActive ? "Active" : "Draft HT →"}
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      if (evt.event_type === "fulltime") {
+                        const isFTActive = postMode === "fulltime";
+                        return (
+                          <div
+                            key={evt.id}
+                            onClick={() => {
+                              setSelectedEvent(null);
+                              setPostMode("fulltime");
+                              setVariations(null);
+                              setRightTab("moments");
+                            }}
+                            className={`py-2.5 px-3.5 rounded-xl border cursor-pointer transition flex items-center justify-between shadow-sm ${
+                              isFTActive
+                                ? "bg-purple-950/80 border-purple-500 ring-1 ring-purple-500 text-purple-200"
+                                : "bg-gradient-to-r from-purple-950/40 via-gray-900 to-purple-950/30 border-purple-600/40 hover:border-purple-500 text-purple-300"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-base p-1 rounded-lg bg-purple-500/20">🏁</span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-black uppercase tracking-wide truncate">
+                                  FULL-TIME FINAL WHISTLE
+                                </div>
+                                <div className="text-[10px] text-purple-300/70 truncate">
+                                  {evt.event_detail || "Match Concluded"}
+                                </div>
+                              </div>
+                            </div>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                              isFTActive ? "bg-purple-500 text-white font-extrabold" : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                            }`}>
+                              {isFTActive ? "Active" : "Draft FT →"}
+                            </span>
+                          </div>
+                        );
+                      }
+
                       const isGoal = evt.event_type === "goal";
                       const isCard = evt.event_type.includes("card");
-                      const isSub = evt.event_type === "substitution" || evt.event_type === "sub";
+                      const isInjury = evt.event_type === "injury";
+                      const isSub = !isInjury && (evt.event_type === "substitution" || evt.event_type === "sub");
                       const isSelected = selectedEvent?.id === evt.id && postMode === "event";
 
                       return (
@@ -802,22 +1091,31 @@ export const MatchDetailPage: React.FC = () => {
                           key={evt.id}
                           onClick={() => handleSelectEvent(evt)}
                           className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between gap-3 ${isSelected
-                              ? "bg-indigo-950/60 border-indigo-500 shadow-md ring-1 ring-indigo-500"
-                              : "bg-gray-900/60 border-gray-700/70 hover:border-gray-600 hover:bg-gray-900"
+                              ? isInjury
+                                ? "bg-rose-950/70 border-rose-500 shadow-md ring-1 ring-rose-500"
+                                : "bg-indigo-950/60 border-indigo-500 shadow-md ring-1 ring-indigo-500"
+                              : isInjury
+                                ? "bg-rose-950/30 border-rose-900/50 hover:border-rose-700/60 hover:bg-rose-950/40"
+                                : "bg-gray-900/60 border-gray-700/70 hover:border-gray-600 hover:bg-gray-900"
                             }`}
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <span className="w-8 h-8 rounded-lg bg-gray-800 border border-gray-700 flex items-center justify-center font-bold text-xs text-indigo-400 shrink-0">
+                            <span className={`w-8 h-8 rounded-lg bg-gray-800 border flex items-center justify-center font-bold text-xs shrink-0 ${isInjury ? "border-rose-500/40 text-rose-400" : "border-gray-700 text-indigo-400"}`}>
                               {evt.minute ? `${evt.minute}’` : "•"}
                             </span>
 
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-100 truncate">
-                                <span>{isGoal ? "⚽" : isCard ? "🟨" : isSub ? "🔄" : "⏱️"}</span>
+                                <span>{isGoal ? "⚽" : isCard ? "🟨" : isInjury ? "🚨" : isSub ? "🔄" : "⏱️"}</span>
                                 <span className="truncate">{evt.player_name || evt.team_name || "Match Event"}</span>
+                                {isInjury && (
+                                  <span className="text-[9px] px-1.5 py-0.2 rounded font-extrabold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                                    Injury
+                                  </span>
+                                )}
                               </div>
                               {evt.event_detail && (
-                                <p className="text-[11px] text-gray-400 mt-0.5 truncate">{evt.event_detail}</p>
+                                <p className={`text-[11px] mt-0.5 truncate ${isInjury ? "text-rose-300/80" : "text-gray-400"}`}>{evt.event_detail}</p>
                               )}
                             </div>
                           </div>
@@ -840,7 +1138,8 @@ export const MatchDetailPage: React.FC = () => {
 
             {/* TAB 2: LINEUPS & TACTICS */}
             {rightTab === "lineups" && (
-              <div className="space-y-4">
+              match.lineups ? (
+                <div className="space-y-4">
                 {/* 45-min Timing and Official vs Provisional Status Banner */}
                 <div className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${match.lineups?.is_confirmed
                     ? "bg-emerald-950/70 border-emerald-500/50 text-emerald-200"
@@ -1032,7 +1331,11 @@ export const MatchDetailPage: React.FC = () => {
                   );
                 })()}
               </div>
-            )}
+            ) : (
+              <div className="py-8 text-center text-xs text-gray-400 bg-gray-900/40 rounded-xl border border-dashed border-gray-700/60 p-4">
+                Official lineups are not available for this fixture.
+              </div>
+            ))}
 
             {/* TAB 3: FULL GAME ANALYSIS (FINISHED MATCHES) */}
             {rightTab === "analysis" && (
@@ -1044,9 +1347,11 @@ export const MatchDetailPage: React.FC = () => {
                       <span>🌟</span>
                       <span>Man of the Match</span>
                     </span>
-                    <span className="font-black text-amber-300 px-2.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-xs">
-                      Rating: {match.analysis?.rating || "8.8 / 10"}
-                    </span>
+                    {match.analysis?.rating && (
+                      <span className="font-black text-amber-300 px-2.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-xs">
+                        Rating: {match.analysis.rating}
+                      </span>
+                    )}
                   </div>
                   <div>
                     <h4 className="text-base font-extrabold text-white">
@@ -1058,29 +1363,24 @@ export const MatchDetailPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Match Stats Grid */}
-                <div className="bg-gray-900/80 rounded-xl p-4 border border-gray-700/70 space-y-3">
-                  <div className="text-xs font-bold text-gray-200 flex items-center justify-between pb-2 border-b border-gray-700/60">
-                    <span>📊 Key Match Statistics</span>
-                    <span className="text-[10px] text-gray-400">{match.home_team} vs {match.away_team}</span>
-                  </div>
+                {/* Match Stats Grid (Strictly displayed only when authentic provider stats are available) */}
+                {match.analysis?.key_stats && Object.keys(match.analysis.key_stats).length > 0 ? (
+                  <div className="bg-gray-900/80 rounded-xl p-4 border border-gray-700/70 space-y-3">
+                    <div className="text-xs font-bold text-gray-200 flex items-center justify-between pb-2 border-b border-gray-700/60">
+                      <span>📊 Key Match Statistics</span>
+                      <span className="text-[10px] text-gray-400">{match.home_team} vs {match.away_team}</span>
+                    </div>
 
-                  <div className="space-y-2 text-xs">
-                    {[
-                      { label: "Possession", value: match.analysis?.key_stats?.possession || "58% - 42%" },
-                      { label: "Total Shots (On Target)", value: match.analysis?.key_stats?.shots || "16 (7) - 8 (3)" },
-                      { label: "Expected Goals (xG)", value: match.analysis?.key_stats?.xg || "2.45 - 0.82" },
-                      { label: "Pass Accuracy", value: match.analysis?.key_stats?.pass_accuracy || "87% - 80%" },
-                      { label: "Corners", value: match.analysis?.key_stats?.corners || "7 - 3" },
-                      { label: "Fouls Committed", value: match.analysis?.key_stats?.fouls || "9 - 13" },
-                    ].map((stat, i) => (
-                      <div key={i} className="flex items-center justify-between py-1 border-b border-gray-800/60 last:border-0">
-                        <span className="text-gray-400">{stat.label}</span>
-                        <span className="font-mono font-bold text-indigo-300">{stat.value}</span>
-                      </div>
-                    ))}
+                    <div className="space-y-2 text-xs">
+                      {Object.entries(match.analysis.key_stats).map(([label, val], i) => (
+                        <div key={i} className="flex items-center justify-between py-1 border-b border-gray-800/60 last:border-0">
+                          <span className="text-gray-400 capitalize">{label.replace(/_/g, " ")}</span>
+                          <span className="font-mono font-bold text-indigo-300">{String(val)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                ) : null}
 
                 {/* Tactical Takeaways */}
                 <div className="bg-gray-900/80 rounded-xl p-4 border border-gray-700/70 space-y-2 text-xs">

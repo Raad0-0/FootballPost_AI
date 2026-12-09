@@ -9,7 +9,14 @@ import logging
 from typing import Any
 import httpx
 
-from app.providers.base import FootballDataProvider, ProviderMatch, ProviderMatchEvent, ProviderTeam
+from app.providers.base import (
+    DEFAULT_POPULAR_LEAGUES,
+    FootballDataProvider,
+    ProviderLeague,
+    ProviderMatch,
+    ProviderMatchEvent,
+    ProviderTeam,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,24 +48,94 @@ class FootballDataOrgProvider(FootballDataProvider):
         self.api_key = api_key.strip()
         self.base_url = "https://api.football-data.org/v4"
         self._headers = {"X-Auth-Token": self.api_key}
+        self._cached_league_teams: dict[str, list[ProviderTeam]] = {}
+        self._cached_teams: dict[str, ProviderTeam] = {}
 
     @property
     def provider_name(self) -> str:
         return "football-data.org"
 
+    def get_leagues(self) -> list[ProviderLeague]:
+        """Return supported leagues for football-data.org."""
+        return [
+            ProviderLeague(
+                id=l.get("fd_code", l["id"]),
+                name=l["name"],
+                country=l["country"],
+                slug=l["id"],
+                flag=l.get("flag"),
+            )
+            for l in DEFAULT_POPULAR_LEAGUES
+            if l.get("fd_code")
+        ]
+
+    def get_league_teams(self, league_id: str) -> list[ProviderTeam]:
+        """Fetch all official teams belonging to a competition via football-data.org v4."""
+        if league_id in self._cached_league_teams:
+            return self._cached_league_teams[league_id]
+
+        target_code = league_id
+        comp_name = "League"
+        comp_country = "Europe"
+        for l in DEFAULT_POPULAR_LEAGUES:
+            if l["id"] == league_id or l.get("fd_code") == league_id:
+                target_code = l.get("fd_code", league_id)
+                comp_name = l["name"]
+                comp_country = l["country"]
+                break
+
+        data = self._get(f"/competitions/{target_code}/teams")
+        if not data or not data.get("teams"):
+            return []
+
+        comp_meta = data.get("competition", {})
+        c_name = comp_meta.get("name") or comp_name
+        teams: list[ProviderTeam] = []
+        for t in data["teams"]:
+            tid = str(t.get("id"))
+            p_team = ProviderTeam(
+                id=tid,
+                name=t.get("name", "Unknown"),
+                short_name=t.get("shortName") or t.get("tla") or t.get("name"),
+                country=t.get("area", {}).get("name") or comp_country,
+                league_id=target_code,
+                league_name=c_name,
+                badge_url=t.get("crest"),
+            )
+            teams.append(p_team)
+            self._cached_teams[tid] = p_team
+
+        self._cached_league_teams[league_id] = teams
+        self._cached_league_teams[target_code] = teams
+        return teams
+
     def _get(self, endpoint: str, params: dict | None = None) -> dict | None:
-        """Make an authenticated GET request to football-data.org with timeout handling."""
+        """Make an authenticated GET request to football-data.org with rate limit tracking."""
+        from app.services.quota_service import record_football_data_request
+
         url = f"{self.base_url}{endpoint}"
         try:
             with httpx.Client(timeout=8.0) as client:
                 resp = client.get(url, headers=self._headers, params=params)
+
+                # Capture rate limit headers from football-data.org
+                avail = resp.headers.get("X-Requests-Available-Minute")
+                reset = resp.headers.get("X-RequestCounter-Reset")
+                record_football_data_request(
+                    endpoint=endpoint,
+                    status_code=resp.status_code,
+                    available_minute=int(avail) if avail and avail.isdigit() else None,
+                    reset_seconds=int(reset) if reset and reset.isdigit() else None,
+                )
+
                 if resp.status_code == 200:
                     return resp.json()
                 logger.warning(
-                    "football-data.org error %s for %s: %s",
+                    "football-data.org error %s for %s: %s (Available this min: %s)",
                     resp.status_code,
                     endpoint,
                     resp.text[:200],
+                    avail or "N/A",
                 )
                 return None
         except Exception as exc:
@@ -66,46 +143,81 @@ class FootballDataOrgProvider(FootballDataProvider):
             return None
 
     def search_teams(self, query: str) -> list[ProviderTeam]:
-        """Search clubs matching query against built-in directory or live API."""
-        q = query.strip().lower()
-        matched: list[ProviderTeam] = []
+        """Search clubs matching query against comprehensive database, live API, or dynamic registry."""
+        from app.services.team_intelligence import CLUB_ROSTERS
 
-        # Check built-in directory first for instant response
+        q = query.strip().lower()
+        matched: dict[str, ProviderTeam] = {}
+
+        # 1. Match against built-in popular teams
         for item in POPULAR_TEAMS:
             if (
                 q in item["name"].lower()
                 or (item["short_name"] and q in item["short_name"].lower())
                 or (item["country"] and q in item["country"].lower())
             ):
-                matched.append(
-                    ProviderTeam(
-                        id=str(item["id"]),
-                        name=item["name"],
-                        short_name=item["short_name"],
-                        country=item["country"],
-                        league_id=item["league_id"],
-                        league_name=item["league_name"],
-                        badge_url=item["badge_url"],
-                    )
+                matched[item["name"]] = ProviderTeam(
+                    id=str(item["id"]),
+                    name=item["name"],
+                    short_name=item["short_name"],
+                    country=item["country"],
+                    league_id=item["league_id"],
+                    league_name=item["league_name"],
+                    badge_url=item["badge_url"],
                 )
 
-        if matched:
-            return matched
+        # 2. Match against full roster database
+        for slug, c in CLUB_ROSTERS.items():
+            if (
+                q in slug
+                or q in c["name"].lower()
+                or (c.get("short_name") and q in c["short_name"].lower())
+                or (c.get("country") and q in c["country"].lower())
+            ):
+                matched[c["name"]] = ProviderTeam(
+                    id=str(c.get("id", slug)),
+                    name=c["name"],
+                    short_name=c.get("short_name", c["name"]),
+                    country=c.get("country", "Europe"),
+                    league_id=c.get("league", "League")[:3].upper(),
+                    league_name=c.get("league", "League"),
+                    badge_url=c.get("badge_url"),
+                )
 
-        # If not matched, query live competition teams or team endpoint
-        # football-data.org supports /teams?limit=50 or specific IDs
-        return [
-            ProviderTeam(
-                id=str(item["id"]),
-                name=item["name"],
-                short_name=item["short_name"],
-                country=item["country"],
-                league_id=item["league_id"],
-                league_name=item["league_name"],
-                badge_url=item["badge_url"],
-            )
-            for item in POPULAR_TEAMS[:10]
-        ]
+        # 3. Check cached league teams
+        for league_teams in self._cached_league_teams.values():
+            for t in league_teams:
+                if (
+                    q in t.name.lower()
+                    or (t.short_name and q in t.short_name.lower())
+                    or (t.country and q in t.country.lower())
+                ):
+                    matched[t.name] = t
+
+        if matched:
+            return list(matched.values())
+
+        # 4. If online, attempt live API query
+        data = self._get("/teams", params={"limit": 50})
+        if data and "teams" in data:
+            for t in data["teams"]:
+                t_name = t.get("name", "")
+                s_name = t.get("shortName", "")
+                if q in t_name.lower() or (s_name and q in s_name.lower()):
+                    matched[t_name] = ProviderTeam(
+                        id=str(t.get("id")),
+                        name=t_name,
+                        short_name=s_name,
+                        country=t.get("area", {}).get("name"),
+                        badge_url=t.get("crest"),
+                    )
+
+        if matched:
+            return list(matched.values())
+
+        # No synthetic fallback (no made up clubs or misinformation)
+        return []
+
 
     def get_team(self, team_id: str) -> ProviderTeam | None:
         """Fetch details of a specific team by provider ID."""
@@ -206,7 +318,7 @@ class FootballDataOrgProvider(FootballDataProvider):
         return matches[:3]
 
     def get_team_recent_results(self, team_id: str) -> list[ProviderMatch]:
-        """Fetch last 3 finished match results for a given team."""
+        """Fetch last 3 finished match results for a given team, including their key moments."""
         data = self._get(f"/teams/{team_id}/matches", params={"status": "FINISHED", "limit": 3})
         if not data or "matches" not in data:
             return []
@@ -216,6 +328,8 @@ class FootballDataOrgProvider(FootballDataProvider):
         results: list[ProviderMatch] = []
         for m in sorted_matches[:3]:
             parsed = self._parse_match(m)
+            # CRITICAL: Always attach the real events (goals, cards, subs) for every finished match!
+            parsed.events = self.get_match_events(parsed.id)
             results.append(parsed)
         return results
 
@@ -307,3 +421,27 @@ class FootballDataOrgProvider(FootballDataProvider):
         # Sort chronologically by minute
         events.sort(key=lambda e: e.minute)
         return events
+
+    def test_connection(self) -> dict[str, Any]:
+        """Test football-data.org API token."""
+        try:
+            data = self._get("/competitions")
+            if data and "competitions" in data:
+                count = len(data["competitions"])
+                return {
+                    "status": "ok",
+                    "provider": "football-data.org",
+                    "message": f"Successfully connected to Football-Data.org ({count} competitions available).",
+                }
+            return {
+                "status": "error",
+                "provider": "football-data.org",
+                "message": "Invalid API token for football-data.org.",
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "provider": "football-data.org",
+                "message": f"Connection to football-data.org failed: {str(exc)}",
+            }
+

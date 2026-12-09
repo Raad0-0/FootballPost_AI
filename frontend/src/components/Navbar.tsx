@@ -1,5 +1,5 @@
 import React from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ApiUsageBadge } from "./ApiUsageBadge";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import type { Workspace } from "../types/workspace";
@@ -8,20 +8,24 @@ interface Props {
   workspaces: Workspace[];
   userEmail?: string;
   onLogout: () => void;
+  onOpenApiKeys?: () => void;
 }
 
-export const Navbar: React.FC<Props> = ({ workspaces, userEmail, onLogout }) => {
-  const { workspaceId } = useParams<{ workspaceId: string }>();
+export const Navbar: React.FC<Props> = ({ workspaces, userEmail, onLogout, onOpenApiKeys }) => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const navLinks = workspaceId
+  // Extract active workspace ID from URL or fallback to first available workspace
+  const match = location.pathname.match(/\/workspace\/([^/]+)/);
+  const activeWorkspaceId = match ? match[1] : (workspaces[0]?.id ? String(workspaces[0].id) : undefined);
+
+  const navLinks = activeWorkspaceId
     ? [
-        { name: "🏟️ Dashboard", path: `/workspace/${workspaceId}/dashboard` },
-        { name: "📊 Club Journey", path: `/workspace/${workspaceId}/club` },
-        { name: "📅 Fixtures & Results", path: `/workspace/${workspaceId}/matches` },
-        { name: "📋 Drafts Queue", path: `/workspace/${workspaceId}/drafts` },
-        { name: "⚙️ Settings", path: `/workspace/${workspaceId}/settings` },
+        { name: "🏟️ Dashboard", path: `/workspace/${activeWorkspaceId}/dashboard` },
+        { name: "📊 Club Journey", path: `/workspace/${activeWorkspaceId}/club` },
+        { name: "📅 Fixtures & Results", path: `/workspace/${activeWorkspaceId}/matches` },
+        { name: "📋 Drafts Queue", path: `/workspace/${activeWorkspaceId}/drafts` },
+        { name: "⚙️ Settings", path: `/workspace/${activeWorkspaceId}/settings` },
       ]
     : [];
 
@@ -32,17 +36,17 @@ export const Navbar: React.FC<Props> = ({ workspaces, userEmail, onLogout }) => 
           {/* Brand + Workspace Switcher */}
           <div className="flex items-center gap-4">
             <Link
-              to={workspaceId ? `/workspace/${workspaceId}/dashboard` : workspaces.length > 0 ? `/workspace/${workspaces[0].id}/dashboard` : "/workspaces"}
+              to={activeWorkspaceId ? `/workspace/${activeWorkspaceId}/dashboard` : "/workspaces"}
               className="flex items-center gap-2 text-xl font-bold tracking-tight text-white hover:text-indigo-400 transition"
             >
               <span className="text-2xl">⚽</span>
               <span>ClubPost</span>
             </Link>
 
-            {workspaceId && workspaces.length > 0 && (
+            {workspaces.length > 0 && (
               <WorkspaceSwitcher
                 workspaces={workspaces}
-                activeWorkspaceId={workspaceId}
+                activeWorkspaceId={activeWorkspaceId || String(workspaces[0].id)}
               />
             )}
           </div>
@@ -53,6 +57,17 @@ export const Navbar: React.FC<Props> = ({ workspaces, userEmail, onLogout }) => 
 
             {userEmail ? (
               <div className="flex items-center gap-3 border-l border-gray-700 pl-4">
+                {onOpenApiKeys && (
+                  <button
+                    onClick={onOpenApiKeys}
+                    className="text-xs px-2.5 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-md transition font-medium flex items-center gap-1.5"
+                    title="Manage SportAPI.ai and Gemini keys"
+                  >
+                    <span>🔑</span>
+                    <span className="hidden md:inline">API Keys</span>
+                  </button>
+                )}
+
                 <span className="text-xs text-gray-400 hidden sm:inline max-w-[120px] truncate" title={userEmail}>
                   {userEmail}
                 </span>
@@ -71,7 +86,7 @@ export const Navbar: React.FC<Props> = ({ workspaces, userEmail, onLogout }) => 
         </div>
 
         {/* Workspace Sub-navigation bar */}
-        {workspaceId && (
+        {activeWorkspaceId && (
           <nav className="flex space-x-1 sm:space-x-4 overflow-x-auto py-2 border-t border-gray-700/50 text-sm">
             {navLinks.map((link) => {
               const active = location.pathname === link.path;

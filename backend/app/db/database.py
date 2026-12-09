@@ -2,7 +2,7 @@
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from app.core.config import settings
@@ -61,3 +61,25 @@ def init_db() -> None:
     import app.db.models  # noqa: F401 — register all models with Base.metadata
 
     Base.metadata.create_all(bind=engine)
+    # Lightweight schema migration for sqlite columns added in updates
+    with engine.connect() as conn:
+        for stmt in [
+            "ALTER TABLE club_workspaces ADD COLUMN last_deep_scout_at DATETIME",
+            "ALTER TABLE club_workspaces ADD COLUMN football_api_key VARCHAR(255)",
+            "ALTER TABLE club_workspaces ADD COLUMN football_provider VARCHAR(50) DEFAULT 'auto'",
+            "ALTER TABLE users ADD COLUMN sportapi_key VARCHAR(255)",
+            "ALTER TABLE users ADD COLUMN football_data_key VARCHAR(255)",
+            "ALTER TABLE users ADD COLUMN api_sports_key VARCHAR(255)",
+            "ALTER TABLE users ADD COLUMN gemini_api_key VARCHAR(255)",
+            "ALTER TABLE tracked_teams ADD COLUMN fd_team_id VARCHAR(100)",
+            "ALTER TABLE tracked_teams ADD COLUMN sportapi_team_id VARCHAR(100)",
+            "ALTER TABLE matches ADD COLUMN minute INTEGER",
+            "ALTER TABLE matches ADD COLUMN league_name VARCHAR(100)",
+            "ALTER TABLE matches ADD COLUMN venue VARCHAR(150)",
+        ]:
+
+            try:
+                conn.execute(text(stmt))
+                conn.commit()
+            except Exception:
+                pass

@@ -231,3 +231,62 @@ def test_get_match_detail_with_lineup_and_analysis(client):
         assert "man_of_the_match" in data_past["analysis"]
         assert "key_stats" in data_past["analysis"]
 
+
+def test_global_search_teams_without_workspace(client):
+    token = get_token(client, "global_search@clubpost.dev")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Search without any workspace ID existing
+    resp = client.get("/api/teams/search?q=southampton", headers=headers)
+    assert resp.status_code == 200
+    teams = resp.json()
+    assert len(teams) >= 1
+    assert any("Southampton" in t["name"] for t in teams)
+
+    # 2. Search another club
+    resp2 = client.get("/api/teams/search?q=bayern", headers=headers)
+    assert resp2.status_code == 200
+    assert any("Bayern" in t["name"] for t in resp2.json())
+
+
+def test_get_leagues_and_league_teams(client):
+    token = get_token(client, "league_tester@clubpost.dev")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Fetch leagues list (12 Tier-One Competitions)
+    resp = client.get("/api/leagues", headers=headers)
+    assert resp.status_code == 200
+    leagues = resp.json()
+    assert len(leagues) == 12
+    league_ids = [l["id"] for l in leagues]
+    assert "PL" in league_ids
+    assert "PD" in league_ids
+    assert "BL1" in league_ids
+
+    # Check text country badge
+    pl_league = next(l for l in leagues if l["id"] == "PL")
+    assert pl_league["country_badge"] == "ENG"
+
+    # 2. Fetch league teams for Premier League (PL)
+    resp_teams = client.get("/api/leagues/PL/teams", headers=headers)
+    assert resp_teams.status_code == 200
+    pl_teams = resp_teams.json()
+    assert len(pl_teams) >= 2
+    pl_names = [t["name"] for t in pl_teams]
+    assert "Arsenal FC" in pl_names
+
+    # 3. Fetch league teams for La Liga (PD)
+    resp_liga = client.get("/api/leagues/PD/teams", headers=headers)
+    assert resp_liga.status_code == 200
+    liga_teams = resp_liga.json()
+    assert len(liga_teams) >= 2
+    liga_names = [t["name"] for t in liga_teams]
+    assert any("Madrid" in n or "Barcelona" in n for n in liga_names)
+
+    # 4. Test alias under /api/teams/leagues
+    resp_alias = client.get("/api/teams/leagues", headers=headers)
+    assert resp_alias.status_code == 200
+    assert len(resp_alias.json()) == len(leagues)
+
+
+

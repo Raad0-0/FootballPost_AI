@@ -6,6 +6,8 @@ export interface Workspace {
   default_language?: string;
   default_tone?: string;
   has_gemini_key?: boolean;
+  has_football_key?: boolean;
+  football_provider?: string;
   created_at: string;
 }
 
@@ -15,6 +17,8 @@ export interface WorkspaceCreatePayload {
   default_language?: string;
   default_tone?: string;
   gemini_api_key?: string;
+  football_api_key?: string;
+  football_provider?: string;
 }
 
 export interface WorkspaceUpdatePayload {
@@ -23,4 +27,6 @@ export interface WorkspaceUpdatePayload {
   default_language?: string;
   default_tone?: string;
   gemini_api_key?: string;
+  football_api_key?: string;
+  football_provider?: string;
 }

@@ -2,9 +2,10 @@ import React, { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getDashboard } from "../api/teams";
 import { getWorkspace } from "../api/workspaces";
-import { getClubNews } from "../api/newsAi";
+import { getClubNews, refreshNewsNow, triggerDeepScout } from "../api/newsAi";
 import { LiveMatchBanner } from "../components/LiveMatchBanner";
 import { PostStudioModal, type PostStudioContext } from "../components/PostStudioModal";
+import { NewsSourcesModal } from "../components/NewsSourcesModal";
 import { useDrafts } from "../hooks/useDrafts";
 import { useLiveMatch } from "../hooks/useLiveMatch";
 import type { DashboardData } from "../types/team";
@@ -16,14 +17,28 @@ export const DashboardPage: React.FC = () => {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [newsList, setNewsList] = useState<ClubNews[]>([]);
-  const [newsCategory, setNewsCategory] = useState<"all" | "transfers" | "news">("all");
+  const [newsSearch, setNewsSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadingNews, setLoadingNews] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Dedicated Sources & Deep Scout State
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [scouting, setScouting] = useState(false);
+  const [scoutMessage, setScoutMessage] = useState<string | null>(null);
+  const [scoutCooldown, setScoutCooldown] = useState<number>(0);
+
   // AI Content Studio Modal State
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioContext, setStudioContext] = useState<PostStudioContext | null>(null);
+
+  useEffect(() => {
+    if (scoutCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setScoutCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [scoutCooldown]);
 
   const {
     match: liveMatch,
@@ -60,12 +75,32 @@ export const DashboardPage: React.FC = () => {
     if (!workspaceId) return;
     setLoadingNews(true);
     try {
-      const freshNews = await getClubNews(workspaceId, true);
+      const freshNews = await refreshNewsNow(workspaceId);
       setNewsList(freshNews);
     } catch (err: any) {
       console.error("Failed to refresh news:", err);
     } finally {
       setLoadingNews(false);
+    }
+  };
+
+  const handleDeepScout = async () => {
+    if (!workspaceId || scouting || scoutCooldown > 0) return;
+    setScouting(true);
+    setScoutMessage(null);
+    try {
+      const res = await triggerDeepScout(workspaceId);
+      if (res.articles && res.articles.length > 0) {
+        setNewsList(res.articles);
+      }
+      setScoutMessage(res.message);
+      if (res.cooldown_seconds_remaining > 0) {
+        setScoutCooldown(res.cooldown_seconds_remaining);
+      }
+    } catch (err: any) {
+      setScoutMessage(err.message || "Failed to execute Deep Scout");
+    } finally {
+      setScouting(false);
     }
   };
 
@@ -79,9 +114,12 @@ export const DashboardPage: React.FC = () => {
   };
 
   const filteredNews = newsList.filter((item) => {
-    if (newsCategory === "transfers") return item.category === "transfer";
-    if (newsCategory === "news") return item.category === "news";
-    return true;
+    if (!newsSearch.trim()) return true;
+    const q = newsSearch.toLowerCase();
+    const title = (item.headline || "").toLowerCase();
+    const summary = (item.summary || "").toLowerCase();
+    const source = (item.source_name || "").toLowerCase();
+    return title.includes(q) || summary.includes(q) || source.includes(q);
   });
 
   if (loading) {
@@ -424,52 +462,104 @@ export const DashboardPage: React.FC = () => {
             ZONE 2: NEWS & TRANSFER CENTER (5 COLUMNS)
         ========================================= */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="flex items-center justify-between pb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <span>📰</span>
-              <span>News & Transfers</span>
+              <span>Club News & Media</span>
             </h2>
-            <button
-              onClick={handleRefreshNews}
-              disabled={loadingNews}
-              className="text-xs text-indigo-400 hover:text-indigo-300 transition flex items-center gap-1 font-medium disabled:opacity-50"
-            >
-              <span>{loadingNews ? "Refreshing..." : "🔄 Refresh"}</span>
-            </button>
+            <div className="flex items-center gap-2">
+
+              <button
+                onClick={() => setSourcesOpen(true)}
+                className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-2.5 py-1 rounded-xl transition flex items-center gap-1 font-medium border border-slate-700"
+                title="Manage Dedicated News Sources"
+              >
+                <span>⚙️ Sources</span>
+              </button>
+              <button
+                onClick={handleRefreshNews}
+                disabled={loadingNews}
+                className="text-xs bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 px-2.5 py-1 rounded-xl transition flex items-center gap-1 font-medium disabled:opacity-50 border border-indigo-500/20"
+                title="Poll dedicated saved sources"
+              >
+                <span>{loadingNews ? "Polling..." : "🔄 Poll Feeds"}</span>
+              </button>
+              <button
+                onClick={handleDeepScout}
+                disabled={scouting || scoutCooldown > 0}
+                className="text-xs bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 px-2.5 py-1 rounded-xl transition flex items-center gap-1 font-medium disabled:opacity-50 border border-purple-500/20"
+                title="Scan internet via Global AI Deep Scout"
+              >
+                <span>
+                  {scouting
+                    ? "Scouting..."
+                    : scoutCooldown > 0
+                    ? `⏳ Deep Scout (${Math.floor(scoutCooldown / 60)}:${(scoutCooldown % 60).toString().padStart(2, "0")})`
+                    : "🔍 Deep Scout"}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {/* Filter Tabs */}
-          <div className="flex gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-xl text-xs font-medium">
-            <button
-              onClick={() => setNewsCategory("all")}
-              className={`flex-1 py-1.5 rounded-lg transition ${
-                newsCategory === "all"
-                  ? "bg-indigo-600 text-white font-semibold shadow-sm"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              All ({newsList.length})
-            </button>
-            <button
-              onClick={() => setNewsCategory("transfers")}
-              className={`flex-1 py-1.5 rounded-lg transition ${
-                newsCategory === "transfers"
-                  ? "bg-indigo-600 text-white font-semibold shadow-sm"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              🔄 Transfers
-            </button>
-            <button
-              onClick={() => setNewsCategory("news")}
-              className={`flex-1 py-1.5 rounded-lg transition ${
-                newsCategory === "news"
-                  ? "bg-indigo-600 text-white font-semibold shadow-sm"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              📰 Club News
-            </button>
+          {scoutMessage && (
+            <div className="p-3 bg-purple-950/50 border border-purple-500/30 rounded-xl text-xs text-purple-200 flex items-center justify-between gap-2 animate-fade-in">
+              <p className="flex-1">{scoutMessage}</p>
+              <button
+                onClick={() => setScoutMessage(null)}
+                className="text-purple-400 hover:text-purple-200 text-sm font-bold px-1"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Unified News Real-Time Search Bar */}
+          <div className="space-y-2">
+            <div className="relative">
+              <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500 text-sm">
+                🔍
+              </span>
+              <input
+                type="text"
+                placeholder="Search news by word (e.g. transfer, injury, Larin, ticket, contract)..."
+                value={newsSearch}
+                onChange={(e) => setNewsSearch(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition shadow-inner"
+              />
+              {newsSearch && (
+                <button
+                  onClick={() => setNewsSearch("")}
+                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white text-xs font-bold"
+                  title="Clear search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Quick Keyword Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] px-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-500 font-medium">Filter:</span>
+                {["injury", "signing", "official", "tickets", "lineup"].map((kw) => (
+                  <button
+                    key={kw}
+                    onClick={() => setNewsSearch(newsSearch.toLowerCase() === kw ? "" : kw)}
+                    className={`px-2 py-0.5 rounded-lg border transition ${
+                      newsSearch.toLowerCase() === kw
+                        ? "bg-indigo-600/30 border-indigo-500 text-indigo-300 font-semibold"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    #{kw}
+                  </button>
+                ))}
+              </div>
+
+              <span className="text-slate-500 text-[10px]">
+                {filteredNews.length} of {newsList.length} articles
+              </span>
+            </div>
           </div>
 
           {/* News List */}
@@ -480,8 +570,21 @@ export const DashboardPage: React.FC = () => {
               </div>
             ) : (
               filteredNews.map((article) => {
-                const isTransfer = article.category === "transfer";
                 const isTier1 = article.credibility_tier === "tier1";
+                const cleanSummary = (article.summary || "")
+                  .replace(/<[^>]+>/g, " ")
+                  .replace(/&(?:amp|quot|#39|lt|gt|nbsp);/g, " ")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                const displaySummary =
+                  cleanSummary.startsWith("http://") ||
+                  cleanSummary.startsWith("https://") ||
+                  cleanSummary.startsWith("<") ||
+                  cleanSummary.toLowerCase().includes("<a") ||
+                  cleanSummary.toLowerCase().includes("href=") ||
+                  cleanSummary.includes("View Full Coverage")
+                    ? ""
+                    : cleanSummary;
 
                 return (
                   <div
@@ -490,29 +593,27 @@ export const DashboardPage: React.FC = () => {
                   >
                     {/* Tags row */}
                     <div className="flex items-center justify-between text-[11px]">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <span
-                          className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wider text-[10px] ${
-                            isTransfer
-                              ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                              : "bg-blue-500/10 text-blue-400 border border-blue-500/20"
-                          }`}
-                        >
-                          {isTransfer ? "🔄 Transfer" : "📰 Club News"}
-                        </span>
-
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                             isTier1
-                              ? "text-emerald-400 bg-emerald-500/10"
-                              : "text-slate-400 bg-slate-800"
+                              ? "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20"
+                              : "text-slate-300 bg-slate-800/80 border border-slate-700/60"
                           }`}
                         >
                           {isTier1 ? "Tier 1 Verified" : "Trusted Report"}
                         </span>
+                        {article.published_at && (
+                          <span className="text-slate-500 text-[10px]">
+                            {new Date(article.published_at).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                            })}
+                          </span>
+                        )}
                       </div>
 
-                      <span className="text-slate-500 font-medium">
+                      <span className="text-slate-400 font-medium text-[11px] truncate max-w-[180px]">
                         {article.source_name}
                       </span>
                     </div>
@@ -522,12 +623,13 @@ export const DashboardPage: React.FC = () => {
                       {article.headline}
                     </h3>
 
-                    {/* Summary snippet */}
-                    {article.summary && (
+                    {/* Clean Summary snippet */}
+                    {displaySummary && (
                       <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                        {article.summary}
+                        {displaySummary}
                       </p>
                     )}
+
 
                     {/* Actions: Source Link & AI Post Button */}
                     <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
@@ -582,6 +684,14 @@ export const DashboardPage: React.FC = () => {
         defaultLanguage={workspace?.default_language}
         defaultHashtags={workspace?.default_hashtags}
         onDraftSaved={refreshDrafts}
+      />
+
+      {/* Dedicated News Sources Management Modal */}
+      <NewsSourcesModal
+        isOpen={sourcesOpen}
+        onClose={() => setSourcesOpen(false)}
+        workspaceId={workspaceId || ""}
+        onSourcesChanged={handleRefreshNews}
       />
     </div>
   );

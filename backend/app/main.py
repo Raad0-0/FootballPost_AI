@@ -3,7 +3,7 @@
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +14,7 @@ from app.routes.auth import router as auth_router
 from app.routes.drafts import router as drafts_router
 from app.routes.matches import router as matches_router
 from app.routes.news_ai import router as news_ai_router
-from app.routes.teams import router as teams_router
+from app.routes.teams import global_teams_router, leagues_router, router as teams_router
 from app.routes.usage import router as usage_router
 from app.routes.workspaces import router as workspaces_router
 from app.services.scheduler import start_scheduler, stop_scheduler
@@ -23,23 +23,26 @@ from app.services.scheduler import start_scheduler, stop_scheduler
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan handler: initialises DB and starts background scheduler."""
-    init_db()
-    # Auto-seed initial admin and workspaces if database is fresh
-    try:
-        from app.db.database import SessionLocal
-        from app.db.models import User
-        from seed import seed_database
+    is_testing = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    if not is_testing:
+        init_db()
+        # Auto-seed initial admin and workspaces if database is fresh
+        try:
+            from app.db.database import SessionLocal
+            from app.db.models import User
+            from seed import seed_database
 
-        db = SessionLocal()
-        if not db.query(User).first():
-            seed_database()
-        db.close()
-    except Exception:
-        pass
+            db = SessionLocal()
+            if not db.query(User).first():
+                seed_database()
+            db.close()
+        except Exception:
+            pass
 
-    start_scheduler()
+        start_scheduler()
     yield
-    stop_scheduler()
+    if not is_testing:
+        stop_scheduler()
 
 
 app = FastAPI(
@@ -72,12 +75,32 @@ else:
         expose_headers=["*"],
     )
 
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    import logging
+    logging.getLogger("clubpost").error("Unhandled error: %s", exc, exc_info=True)
+    origin = request.headers.get("origin") or "*"
+    return JSONResponse(
+        status_code=500,
+        content={"detail": str(exc)},
+        headers={
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Methods": "*",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Routers
 # ---------------------------------------------------------------------------
 app.include_router(auth_router)
 app.include_router(workspaces_router)
+app.include_router(leagues_router)
+app.include_router(global_teams_router)
 app.include_router(teams_router)
+
 app.include_router(matches_router)
 app.include_router(news_ai_router)
 app.include_router(drafts_router)

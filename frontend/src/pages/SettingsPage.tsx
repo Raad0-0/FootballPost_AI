@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { getTrackedTeam } from "../api/teams";
-import { deleteWorkspace, getWorkspace, updateWorkspace } from "../api/workspaces";
+import {
+  deleteWorkspace,
+  getWorkspace,
+  updateWorkspace,
+} from "../api/workspaces";
 import { useApiUsage } from "../hooks/useApiUsage";
 import type { TrackedTeam } from "../types/team";
 import type { Workspace } from "../types/workspace";
@@ -83,6 +87,7 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
+
   const handleDelete = async () => {
     if (!workspaceId) return;
     const confirmed = window.confirm(
@@ -154,7 +159,7 @@ export const SettingsPage: React.FC<Props> = ({
                 type="text"
                 value={hashtags}
                 onChange={(e) => setHashtags(e.target.value)}
-                placeholder="#COYG #Arsenal #PremierLeague"
+                placeholder="#SaintsFC #SouthamptonFC #Championship"
                 className="w-full bg-gray-900 border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500 transition font-mono text-xs"
               />
               <p className="text-[11px] text-gray-500 mt-1">
@@ -263,6 +268,43 @@ export const SettingsPage: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Account-Level Live Football & AI API Integration */}
+        <div className="bg-gray-800/90 border border-gray-700/80 rounded-2xl p-6 shadow-md space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-gray-100 flex items-center gap-2">
+              <span>🔑</span>
+              <span>Account-Level API Credentials</span>
+            </h2>
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-semibold">
+              Global Account Setting
+            </span>
+          </div>
+
+          <div className="p-4 bg-slate-900/80 border border-slate-700/60 rounded-xl space-y-3">
+            <p className="text-xs text-slate-300 leading-relaxed">
+              API keys for <strong>SportAPI.ai</strong> and <strong>Google Gemini</strong> are configured at the account level. This guarantees all your club workspaces share the same live match feeds and AI credits smoothly without per-workspace instability.
+            </p>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const btn = document.querySelector<HTMLButtonElement>('[title="Manage SportAPI.ai and Gemini keys"]');
+                  if (btn) {
+                    btn.click();
+                  } else {
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }
+                }}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl transition shadow flex items-center gap-1.5"
+              >
+                <span>⚙️</span>
+                <span>Open Account API Keys Modal</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="flex justify-end">
           <button
             type="submit"
@@ -281,12 +323,20 @@ export const SettingsPage: React.FC<Props> = ({
           <span>Football Data Status</span>
         </h2>
         <div className="text-xs text-gray-300 space-y-1">
-          <p><span className="text-gray-500">Provider:</span> Football Data Mock Provider (Active)</p>
+          <p>
+            <span className="text-gray-500">Provider:</span>{" "}
+            {workspace?.has_football_key
+              ? workspace.football_provider === "football-data"
+                ? "Football-Data.org v4 (Live Connected)"
+                : "API-Sports / API-Football (Live Connected)"
+              : "Offline Football Match Simulator"}
+          </p>
           <p><span className="text-gray-500">Tracked Club:</span> {trackedTeam ? trackedTeam.team_name : "None selected"}</p>
-          <p><span className="text-gray-500">RSS News Aggregator:</span> BBC Sport, Sky Sports & The Guardian</p>
+          <p><span className="text-gray-500">News Feeds:</span> Dedicated Club Sources & Google News RSS</p>
           <p><span className="text-gray-500">Live Polling:</span> 5 minutes during active matches</p>
         </div>
       </div>
+
 
       {/* API Quota Rules */}
       {usage && (

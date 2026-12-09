@@ -32,3 +32,23 @@ export async function deleteWorkspace(workspaceId: number | string): Promise<voi
   });
 }
 
+export interface FootballApiTestResult {
+  status: "ok" | "error";
+  provider: string;
+  plan?: string;
+  requests_used?: number;
+  requests_limit?: number;
+  message: string;
+}
+
+export async function testFootballApiConnection(
+  workspaceId: number | string,
+  payload?: { provider?: string; api_key?: string }
+): Promise<FootballApiTestResult> {
+  return apiRequest<FootballApiTestResult>(`/api/workspaces/${workspaceId}/test-football-api`, {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+

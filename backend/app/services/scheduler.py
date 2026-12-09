@@ -1,14 +1,16 @@
 """Background scheduler for periodic live match monitoring."""
 
+from datetime import datetime, timedelta, timezone
 import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.database import SessionLocal
-from app.db.models import ClubWorkspace
+from app.db.models import ClubWorkspace, Match
 from app.providers.mock_provider import get_football_provider
 from app.services.match_service import monitor_live_match_for_workspace
+from app.services.news_service import fetch_and_cache_club_news
 
 logger = logging.getLogger("clubpost.scheduler")
 
@@ -18,16 +20,36 @@ scheduler = BackgroundScheduler()
 def poll_active_matches() -> None:
     """Scheduled task that queries active matches and processes live updates."""
     db: Session = SessionLocal()
-    provider = get_football_provider()
+    now_utc = datetime.now(timezone.utc)
     try:
         workspaces = db.query(ClubWorkspace).all()
         for ws in workspaces:
             if ws.tracked_teams:
+                # Smart Matchday Filter: Only consume background API calls if a match is
+                # currently live or kicking off / concluding within +/- 3 hours.
+                has_active_window = (
+                    db.query(Match)
+                    .filter(
+                        Match.workspace_id == ws.id,
+                        (
+                            Match.status.in_(["live", "1h", "2h", "ht", "in_play"])
+                            | (
+                                (Match.kickoff_time >= now_utc - timedelta(hours=3))
+                                & (Match.kickoff_time <= now_utc + timedelta(hours=3))
+                            )
+                        ),
+                    )
+                    .first()
+                )
+                if not has_active_window:
+                    continue
+
                 try:
+                    ws_provider = get_football_provider(ws)
                     match, drafts = monitor_live_match_for_workspace(
                         db=db,
                         workspace=ws,
-                        provider=provider,
+                        provider=ws_provider,
                         is_manual=False,
                     )
                     if drafts:
@@ -44,6 +66,20 @@ def poll_active_matches() -> None:
         db.close()
 
 
+def poll_club_news() -> None:
+    """Scheduled task that queries dedicated sources every 30 minutes."""
+    db: Session = SessionLocal()
+    try:
+        workspaces = db.query(ClubWorkspace).all()
+        for ws in workspaces:
+            try:
+                fetch_and_cache_club_news(db, ws, force_refresh=True)
+            except Exception as ex:
+                logger.warning("Error routine polling news for workspace %s: %s", ws.id, ex)
+    finally:
+        db.close()
+
+
 def start_scheduler() -> None:
     """Start the background scheduler if not already running."""
     if not scheduler.running:
@@ -55,8 +91,15 @@ def start_scheduler() -> None:
             id="live_match_poll_job",
             replace_existing=True,
         )
+        scheduler.add_job(
+            poll_club_news,
+            "interval",
+            seconds=1800,  # every 30 minutes
+            id="routine_news_poll_job",
+            replace_existing=True,
+        )
         scheduler.start()
-        logger.info("Background match monitoring scheduler started (interval: %ds).", interval_secs)
+        logger.info("Background match monitoring & routine news scheduler started.")
 
 
 def stop_scheduler() -> None:

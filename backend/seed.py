@@ -14,6 +14,7 @@ from app.core.security import hash_password
 from app.db.database import Base, SessionLocal, engine, init_db
 from app.db.models import (
     ApiQuotaSetting,
+    ClubNews,
     ClubWorkspace,
     Match,
     MatchEvent,
@@ -21,6 +22,7 @@ from app.db.models import (
     PostDraft,
     TrackedTeam,
     User,
+    WorkspaceNewsSource,
 )
 
 
@@ -41,6 +43,8 @@ def seed_database() -> None:
             # Clean up user's workspaces
             workspaces = db.query(ClubWorkspace).filter(ClubWorkspace.owner_user_id == existing_user.id).all()
             for ws in workspaces:
+                db.query(ClubNews).filter(ClubNews.workspace_id == ws.id).delete()
+                db.query(WorkspaceNewsSource).filter(WorkspaceNewsSource.workspace_id == ws.id).delete()
                 db.delete(ws)
             db.delete(existing_user)
             db.commit()
@@ -65,115 +69,173 @@ def seed_database() -> None:
 
         now = datetime.now(timezone.utc)
 
-        # 4. Workspace 1: Arsenal Fan Page
-        ws_arsenal = ClubWorkspace(
+        # 4. Workspace 1: Southampton FC Page (Phase 1 Reference Club)
+        from app.club_profiles import get_active_profile
+        profile = get_active_profile("southampton")
+
+        ws_saints = ClubWorkspace(
             owner_user_id=user.id,
-            workspace_name="Arsenal Fan Page",
-            default_hashtags="#COYG #Arsenal #PremierLeague",
+            workspace_name=profile.workspace_name,
+            default_hashtags=" ".join(profile.hashtags),
             default_language="english",
             default_tone="hype",
         )
-        db.add(ws_arsenal)
+        db.add(ws_saints)
         db.commit()
-        db.refresh(ws_arsenal)
+        db.refresh(ws_saints)
 
-        # Tracked Team 1
-        team_arsenal = TrackedTeam(
-            workspace_id=ws_arsenal.id,
+        # Tracked Team 1: Southampton FC
+        team_saints = TrackedTeam(
+            workspace_id=ws_saints.id,
             provider_name="mock",
-            provider_team_id="mock-arsenal",
-            team_name="Arsenal FC",
-            league_id="PL",
+            provider_team_id="mock-southampton",
+            team_name=profile.club_name,
+            league_id="Championship",
             country="England",
             is_primary_team=True,
         )
-        db.add(team_arsenal)
+        db.add(team_saints)
 
-        # Match 1: Upcoming Fixture
-        match_fix_ars = Match(
-            workspace_id=ws_arsenal.id,
-            provider_match_id="mock-match-fix-1",
-            home_team="Arsenal FC",
-            away_team="Manchester City",
-            kickoff_time=now + timedelta(days=3, hours=4),
+        # Match 1: Upcoming Fixture (West Brom vs Southampton)
+        match_fix_saints = Match(
+            workspace_id=ws_saints.id,
+            provider_match_id="mock-match-fix-saints-1",
+            home_team="West Bromwich Albion",
+            away_team="Southampton FC",
+            kickoff_time=now + timedelta(days=2, hours=5),
             status="scheduled",
-            league_name="Premier League",
-            venue="Emirates Stadium",
+            league_name="Championship",
+            venue="The Hawthorns",
         )
-        db.add(match_fix_ars)
+        db.add(match_fix_saints)
 
-        # Match 2: Recent Result
-        match_res_ars = Match(
-            workspace_id=ws_arsenal.id,
-            provider_match_id="mock-match-res-1",
-            home_team="Arsenal FC",
-            away_team="Liverpool FC",
-            kickoff_time=now - timedelta(days=5),
+        # Match 2: Recent Finished Result (Southampton 2 - 1 Leeds United)
+        match_res_saints = Match(
+            workspace_id=ws_saints.id,
+            provider_match_id="mock-match-res-saints-1",
+            home_team="Southampton FC",
+            away_team="Leeds United",
+            kickoff_time=now - timedelta(days=4),
             status="finished",
             home_score=2,
             away_score=1,
-            league_name="Premier League",
-            venue="Emirates Stadium",
+            league_name="Championship",
+            venue="St Mary's Stadium",
         )
-        db.add(match_res_ars)
+        db.add(match_res_saints)
+        db.commit()
+        db.refresh(match_res_saints)
 
-        # Match 3: Active Live Match
-        match_live_ars = Match(
-            workspace_id=ws_arsenal.id,
-            provider_match_id="mock-match-live-1",
-            home_team="Arsenal FC",
-            away_team="Chelsea FC",
+        # Events for Finished Match
+        evt_res_1 = MatchEvent(
+            match_id=match_res_saints.id,
+            event_type="goal",
+            minute=18,
+            player_name="Adam Armstrong",
+            team_name="Southampton FC",
+            event_detail="Clinical bottom-corner strike from inside the box.",
+        )
+        evt_res_2 = MatchEvent(
+            match_id=match_res_saints.id,
+            event_type="goal",
+            minute=52,
+            player_name="Joël Piroe",
+            team_name="Leeds United",
+            event_detail="Header from a corner kick.",
+        )
+        evt_res_3 = MatchEvent(
+            match_id=match_res_saints.id,
+            event_type="substitution",
+            minute=67,
+            player_name="Ryan Fraser (IN) - Tyler Dibling (OUT)",
+            team_name="Southampton FC",
+            event_detail="Tactical attacking substitution.",
+        )
+        evt_res_4 = MatchEvent(
+            match_id=match_res_saints.id,
+            event_type="goal",
+            minute=78,
+            player_name="Will Smallbone",
+            team_name="Southampton FC",
+            event_detail="Trademark strike from the edge of the area.",
+        )
+        db.add_all([evt_res_1, evt_res_2, evt_res_3, evt_res_4])
+
+        # Match 3: Active Live Match (Southampton FC vs West Bromwich Albion @ 38', 1-0)
+        match_live_saints = Match(
+            workspace_id=ws_saints.id,
+            provider_match_id="mock-match-live-saints",
+            home_team="Southampton FC",
+            away_team="West Bromwich Albion",
             kickoff_time=now - timedelta(minutes=38),
             status="live",
             home_score=1,
             away_score=0,
             minute=38,
-            league_name="Premier League",
-            venue="Emirates Stadium",
+            league_name="Championship",
+            venue="St Mary's Stadium",
         )
-        db.add(match_live_ars)
+        db.add(match_live_saints)
         db.commit()
-        db.refresh(match_live_ars)
+        db.refresh(match_live_saints)
 
-        # Live Events for Arsenal
-        evt_goal_ars = MatchEvent(
-            match_id=match_live_ars.id,
+        # Live Events for Southampton Match
+        evt_live_1 = MatchEvent(
+            match_id=match_live_saints.id,
             event_type="goal",
-            minute=23,
-            player_name="Bukayo Saka",
-            team_name="Arsenal FC",
-            event_detail="Left-footed curling effort into top-left corner.",
+            minute=34,
+            player_name="Adam Armstrong",
+            team_name="Southampton FC",
+            event_detail="Puts Southampton ahead with a sharp right-footed finish.",
         )
-        evt_card_ars = MatchEvent(
-            match_id=match_live_ars.id,
+        evt_live_2 = MatchEvent(
+            match_id=match_live_saints.id,
             event_type="yellow_card",
             minute=31,
-            player_name="Moises Caicedo",
-            team_name="Chelsea FC",
-            event_detail="Tactical foul.",
+            player_name="Flynn Downes",
+            team_name="Southampton FC",
+            event_detail="Tactical foul breaking up counter-attack.",
         )
-        db.add_all([evt_goal_ars, evt_card_ars])
+        evt_live_3 = MatchEvent(
+            match_id=match_live_saints.id,
+            event_type="substitution",
+            minute=36,
+            player_name="Cameron Archer (IN) - Joe Aribo (OUT)",
+            team_name="Southampton FC",
+            event_detail="Tactical substitution on the wing.",
+        )
+        db.add_all([evt_live_1, evt_live_2, evt_live_3])
 
-        # Sample Drafts for Arsenal
+        # Sample Drafts for Southampton
         draft_goal = PostDraft(
-            workspace_id=ws_arsenal.id,
-            match_id=match_live_ars.id,
+            workspace_id=ws_saints.id,
+            match_id=match_live_saints.id,
             post_type="goal",
-            content="⚽ GOAL!\n\nBukayo Saka puts Arsenal FC ahead in the 23rd minute.\n\nArsenal FC 1-0 Chelsea FC.",
+            content="⚽ GOAL, SAINTS!\n\nAdam Armstrong puts Southampton ahead in the 34th minute.\n\nWest Brom 0-1 Southampton.\n\n#SaintsFC #SouthamptonFC #Championship",
             status="new",
         )
         draft_fixture = PostDraft(
-            workspace_id=ws_arsenal.id,
-            match_id=match_fix_ars.id,
+            workspace_id=ws_saints.id,
+            match_id=match_fix_saints.id,
             post_type="fixture",
-            content="⚽ Matchday Preview!\n\nArsenal FC face Manchester City in the Premier League.\n\nKickoff: Saturday 8:00 PM\nVenue: Emirates Stadium",
+            content="⚽ Matchday, Saints!\n\nSouthampton travel to face West Bromwich Albion in the Championship.\n\nKickoff: 8:00 PM GMT.\n\nLet’s get behind the boys. 🔴⚪\n\n#SaintsFC #SouthamptonFC #Championship",
             status="edited",
         )
-        db.add_all([draft_goal, draft_fixture])
+        draft_rumour = PostDraft(
+            workspace_id=ws_saints.id,
+            match_id=match_res_saints.id,
+            post_type="transfer",
+            content="📢 TRANSFER RUMOUR\n\nAccording to Daily Echo, a new midfielder has been linked with Southampton.\n\nThis is not an official club announcement.\n\nWould you like to see this move happen, Saints fans?\n\n#SaintsFC #SouthamptonFC #Championship",
+            status="new",
+        )
+        db.add_all([draft_goal, draft_fixture, draft_rumour])
         db.commit()
-        print(f"[OK] Created Workspace 1: '{ws_arsenal.workspace_name}' tracking Arsenal FC (with 3 matches & 2 drafts)")
 
-        # 5. Workspace 2: FC Barcelona Hub
+        from app.services.news_service import discover_and_save_club_sources
+        discover_and_save_club_sources(db, ws_saints)
+        print(f"[OK] Created Workspace 1: '{ws_saints.workspace_name}' tracking Southampton FC (with 3 matches, 3 drafts & dedicated news sources)")
+
+        # 5. Workspace 2: FC Barcelona Hub (Secondary multi-workspace test)
         ws_barca = ClubWorkspace(
             owner_user_id=user.id,
             workspace_name="FC Barcelona Hub",
@@ -184,6 +246,7 @@ def seed_database() -> None:
         db.add(ws_barca)
         db.commit()
         db.refresh(ws_barca)
+
 
         # Tracked Team 2
         team_barca = TrackedTeam(
@@ -231,7 +294,7 @@ def seed_database() -> None:
         print("=" * 60)
         print(f"Login Email:    {user_email}")
         print(f"Login Password: {user_pass}")
-        print(f"Workspace 1:    ID {ws_arsenal.id} -> Arsenal Fan Page")
+        print(f"Workspace 1:    ID {ws_saints.id} -> {ws_saints.workspace_name}")
         print(f"Workspace 2:    ID {ws_barca.id} -> FC Barcelona Hub")
         print("\nStart the web application:")
         print("  Backend:  cd backend; python -m uvicorn app.main:app --reload")

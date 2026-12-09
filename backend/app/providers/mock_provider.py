@@ -2,7 +2,9 @@
 
 from datetime import datetime, timedelta, timezone
 from app.providers.base import (
+    DEFAULT_POPULAR_LEAGUES,
     FootballDataProvider,
+    ProviderLeague,
     ProviderMatch,
     ProviderMatchEvent,
     ProviderTeam,
@@ -87,7 +89,26 @@ class MockFootballDataProvider(FootballDataProvider):
         # Dynamic simulation state for live matches
         # Map: team_id -> live match object
         self._live_matches: dict[str, ProviderMatch] = {}
+        self._init_club_rosters()
         self._init_default_live_match()
+
+    def _init_club_rosters(self) -> None:
+        """Populate the mock team directory with all top European and international clubs."""
+        from app.services.team_intelligence import CLUB_ROSTERS
+
+        for slug, c in CLUB_ROSTERS.items():
+            team_id = f"mock-{c.get('short_name', slug).lower().replace(' ', '')}"
+            prov_team = ProviderTeam(
+                id=team_id,
+                name=c["name"],
+                short_name=c.get("short_name", c["name"]),
+                country=c.get("country", "Europe"),
+                league_id=c.get("league", "League")[:3].upper(),
+                league_name=c.get("league", "League"),
+                badge_url=c.get("badge_url"),
+            )
+            self._teams[team_id] = prov_team
+            self._teams[str(c.get("id"))] = prov_team
 
     def reset(self) -> None:
         """Reset the mock provider's simulated matches to initial default state."""
@@ -97,6 +118,46 @@ class MockFootballDataProvider(FootballDataProvider):
     @property
     def provider_name(self) -> str:
         return self._provider_name
+
+    def get_leagues(self) -> list[ProviderLeague]:
+        """Fetch popular leagues supported in mock mode."""
+        return [
+            ProviderLeague(
+                id=l["id"],
+                name=l["name"],
+                country=l["country"],
+                slug=l["id"],
+                flag=l.get("flag"),
+            )
+            for l in DEFAULT_POPULAR_LEAGUES
+        ]
+
+    def get_league_teams(self, league_id: str) -> list[ProviderTeam]:
+        """Fetch all teams belonging to a league in mock mode."""
+        matched_league_name = None
+        matched_fd_code = None
+        for l in DEFAULT_POPULAR_LEAGUES:
+            if league_id in (l["id"], l.get("sportapi_id"), l.get("apisports_id"), l.get("fd_code")):
+                matched_league_name = l["name"]
+                matched_fd_code = l.get("fd_code")
+                break
+
+        results: list[ProviderTeam] = []
+        seen = set()
+        for t in self._teams.values():
+            if t.name in seen:
+                continue
+            matches = False
+            if matched_league_name and t.league_name and matched_league_name.lower() in t.league_name.lower():
+                matches = True
+            elif matched_fd_code and t.league_id == matched_fd_code:
+                matches = True
+            elif t.league_id == league_id:
+                matches = True
+            if matches:
+                seen.add(t.name)
+                results.append(t)
+        return results
 
     def _init_default_live_match(self) -> None:
         """Initialize a default simulated live match for Arsenal vs Chelsea."""
@@ -149,9 +210,9 @@ class MockFootballDataProvider(FootballDataProvider):
         """Search mock teams by case-insensitive name, short name, or country."""
         q = query.strip().lower()
         if not q:
-            return list(self._teams.values())
+            return list({t.name: t for t in self._teams.values()}.values())
 
-        results: list[ProviderTeam] = []
+        matched: dict[str, ProviderTeam] = {}
         for team in self._teams.values():
             if (
                 q in team.name.lower()
@@ -159,18 +220,43 @@ class MockFootballDataProvider(FootballDataProvider):
                 or (team.country and q in team.country.lower())
                 or (team.league_name and q in team.league_name.lower())
             ):
-                results.append(team)
-        return results
+                matched[team.name] = team
+
+        if matched:
+            return list(matched.values())
+
+        # If not found, return empty list (no synthetic or assumed clubs)
+        return []
 
     def get_team(self, team_id: str) -> ProviderTeam | None:
-        """Get team by provider ID."""
-        return self._teams.get(team_id)
+        """Get team by provider ID, or None if unknown."""
+        if team_id in self._teams:
+            return self._teams[team_id]
+
+        slug = team_id.replace("mock-", "").lower()
+        from app.services.team_intelligence import CLUB_ROSTERS
+        if slug in CLUB_ROSTERS:
+            c = CLUB_ROSTERS[slug]
+            prov_team = ProviderTeam(
+                id=team_id,
+                name=c["name"],
+                short_name=c.get("short_name", c["name"]),
+                country=c.get("country", "Europe"),
+                league_id=c.get("league", "League")[:3].upper(),
+                league_name=c.get("league", "League"),
+                badge_url=c.get("badge_url"),
+            )
+            self._teams[team_id] = prov_team
+            return prov_team
+
+        return None
 
     def get_team_fixtures(self, team_id: str) -> list[ProviderMatch]:
         """Return scheduled upcoming fixtures for the team."""
-        team = self._teams.get(team_id)
+        team = self.get_team(team_id)
         if not team:
             return []
+
 
         now = datetime.now(timezone.utc)
         fixtures: list[ProviderMatch] = []
@@ -277,9 +363,10 @@ class MockFootballDataProvider(FootballDataProvider):
 
     def get_team_recent_results(self, team_id: str) -> list[ProviderMatch]:
         """Return completed past matches with final scores."""
-        team = self._teams.get(team_id)
+        team = self.get_team(team_id)
         if not team:
             return []
+
 
         now = datetime.now(timezone.utc)
         results: list[ProviderMatch] = []
@@ -548,9 +635,18 @@ class MockFootballDataProvider(FootballDataProvider):
                 )
             )
         else:
-            # Generic past results (3 matches)
-            opponents = ["Athletic United", "Southern Rovers", "Eastside Rangers"]
+            # Dynamic realistic past results with actual club squad goalscorers
+            from app.services.team_intelligence import find_club_info
+            c_info = find_club_info(team.name)
+            squad_xi = c_info["starting_xi"] if (c_info and c_info.get("starting_xi")) else []
+            s1 = squad_xi[9]["name"] if len(squad_xi) > 9 else f"{team.name} Striker"
+            s2 = squad_xi[7]["name"] if len(squad_xi) > 7 else f"{team.name} Winger"
+            s3 = squad_xi[8]["name"] if len(squad_xi) > 8 else f"{team.name} Midfielder"
+
+            opponents = ["Athletic Club", "Metro FC", "Inter City"]
             for idx, opp in enumerate(opponents, 1):
+                scorer_a = s1 if idx == 1 else (s2 if idx == 2 else s3)
+                scorer_b = s2 if idx == 1 else (s3 if idx == 2 else s1)
                 results.append(
                     ProviderMatch(
                         id=f"mock-match-res-{team_id}-{idx}",
@@ -558,9 +654,9 @@ class MockFootballDataProvider(FootballDataProvider):
                         home_team_name=team.name,
                         away_team_id=f"mock-past-opp-{idx}",
                         away_team_name=opp,
-                        kickoff_time=now - timedelta(days=5 * idx),
+                        kickoff_time=now - timedelta(days=4 * idx),
                         status="finished",
-                        league_name=team.league_name or "League",
+                        league_name=team.league_name or "League Championship",
                         venue="Home Stadium",
                         home_score=2,
                         away_score=idx - 1,
@@ -568,16 +664,26 @@ class MockFootballDataProvider(FootballDataProvider):
                             ProviderMatchEvent(
                                 id=f"evt-res-gen-{team_id}-{idx}-1",
                                 event_type="goal",
-                                minute=28,
-                                player_name="Team Striker",
+                                minute=24,
+                                player_name=scorer_a,
                                 team_name=team.name,
+                                event_detail=f"Clinical finish into the net by {scorer_a}.",
+                            ),
+                            ProviderMatchEvent(
+                                id=f"evt-res-gen-{team_id}-{idx}-sub",
+                                event_type="substitution",
+                                minute=63,
+                                player_name="Tactical Sub (IN) - Starter (OUT)",
+                                team_name=team.name,
+                                event_detail="Attacking tactical substitution.",
                             ),
                             ProviderMatchEvent(
                                 id=f"evt-res-gen-{team_id}-{idx}-2",
                                 event_type="goal",
-                                minute=72,
-                                player_name="Midfield Ace",
+                                minute=76,
+                                player_name=scorer_b,
                                 team_name=team.name,
+                                event_detail=f"Decisive strike by {scorer_b}.",
                             ),
                         ],
                     )
@@ -586,15 +692,71 @@ class MockFootballDataProvider(FootballDataProvider):
         return results
 
     def get_live_match_for_team(self, team_id: str) -> ProviderMatch | None:
-        """Return currently simulated active live match for the team, or None."""
-        return self._live_matches.get(team_id)
+        """Return currently simulated active live match for the team."""
+        if team_id in self._live_matches:
+            return self._live_matches[team_id]
+
+        team = self.get_team(team_id)
+        if not team:
+            return None
+
+
+        from app.services.team_intelligence import find_club_info
+        c_info = find_club_info(team.name)
+        squad_xi = c_info["starting_xi"] if (c_info and c_info.get("starting_xi")) else []
+        scorer = squad_xi[9]["name"] if len(squad_xi) > 9 else f"{team.name} Star"
+
+        now = datetime.now(timezone.utc)
+        opp_name = "Rival Club"
+        live_m = ProviderMatch(
+            id=f"mock-match-live-{team_id}",
+            home_team_id=team_id,
+            home_team_name=team.name,
+            away_team_id="mock-opp-live",
+            away_team_name=opp_name,
+            kickoff_time=now - timedelta(minutes=38),
+            status="live",
+            league_name=team.league_name or "Premier League",
+            venue="Club Arena",
+            home_score=1,
+            away_score=0,
+            minute=38,
+            events=[
+                ProviderMatchEvent(
+                    id=f"live-evt-{team_id}-1",
+                    event_type="goal",
+                    minute=22,
+                    player_name=scorer,
+                    team_name=team.name,
+                    event_detail=f"Clinical strike into the bottom corner by {scorer}.",
+                ),
+                ProviderMatchEvent(
+                    id=f"live-evt-{team_id}-2",
+                    event_type="yellow_card",
+                    minute=31,
+                    player_name="Opponent Midfielder",
+                    team_name=opp_name,
+                    event_detail="Tactical foul.",
+                ),
+            ],
+            raw_data={"simulated": True},
+        )
+        self._live_matches[team_id] = live_m
+        return live_m
 
     def get_match_events(self, match_id: str) -> list[ProviderMatchEvent]:
         """Fetch all events for a given match ID."""
         for match in self._live_matches.values():
             if match.id == match_id:
                 return match.events
+
+        # Search across all past results
+        for t_id in list(self._teams.keys()):
+            for m in self.get_team_recent_results(t_id):
+                if m.id == match_id:
+                    return m.events
         return []
+
 
     def set_live_match_event(
         self, team_id: str, new_event: ProviderMatchEvent, home_score: int, away_score: int, minute: int, status: str = "live"
@@ -610,22 +772,111 @@ class MockFootballDataProvider(FootballDataProvider):
         match.status = status
         return match
 
+    def test_connection(self) -> dict[str, Any]:
+        """Verify simulator status."""
+        return {
+            "status": "ok",
+            "provider": "mock",
+            "message": "Offline Football Match Simulator is active and ready.",
+        }
+
 
 # Provider singleton for fallback / mock usage
 provider: FootballDataProvider = MockFootballDataProvider()
 
 
-def get_football_provider() -> FootballDataProvider:
-    """Dependency provider function for FastAPI routes and services.
+def _is_usable_key(key: str | None) -> bool:
+    """Validate that an API key is not empty, whitespace, or a dummy placeholder."""
+    if not key or not isinstance(key, str):
+        return False
+    k = key.strip()
+    if not k:
+        return False
+    lower = k.lower()
+    if lower.startswith("your_") or "change-me" in lower or lower == "none" or lower == "placeholder":
+        return False
+    return True
 
-    Dynamically selects between real FootballDataOrgProvider (if API key configured)
-    or the rich offline MockFootballDataProvider.
-    """
+
+def resolve_football_provider(
+    workspace_key: str | None = None,
+    workspace_provider: str | None = None,
+    user_sportapi_key: str | None = None,
+    user_football_data_key: str | None = None,
+    user_api_sports_key: str | None = None,
+) -> FootballDataProvider:
+    """Resolve the appropriate football data provider based on user account, workspace, or global configuration."""
     from app.core.config import settings
 
-    if settings.FOOTBALL_DATA_API_KEY and settings.FOOTBALL_PROVIDER in ("auto", "football-data"):
+    # 1. User account keys have top priority (configured at registration or user profile)
+    if _is_usable_key(user_sportapi_key):
+        from app.providers.sportapi_provider import SportApiProvider
+        return SportApiProvider(api_key=user_sportapi_key)
+
+    if _is_usable_key(user_football_data_key):
+        from app.providers.football_data_org import FootballDataOrgProvider
+        return FootballDataOrgProvider(api_key=user_football_data_key)
+
+    if _is_usable_key(user_api_sports_key):
+        from app.providers.api_sports_provider import ApiSportsProvider
+        return ApiSportsProvider(api_key=user_api_sports_key)
+
+    # 2. Workspace-specific configuration (if set and valid)
+    target_provider = (workspace_provider or settings.FOOTBALL_PROVIDER or "auto").strip().lower()
+    if _is_usable_key(workspace_key):
+        w_key = workspace_key.strip()
+        if w_key.startswith("sk_live_") or w_key.startswith("sk_test_") or target_provider in ("sportapi", "sportapi.ai"):
+            from app.providers.sportapi_provider import SportApiProvider
+            return SportApiProvider(api_key=w_key)
+        elif target_provider in ("football-data", "football-data.org") or w_key.startswith("fd_"):
+            from app.providers.football_data_org import FootballDataOrgProvider
+            return FootballDataOrgProvider(api_key=w_key)
+        elif target_provider in ("api-sports", "api-football"):
+            from app.providers.api_sports_provider import ApiSportsProvider
+            return ApiSportsProvider(api_key=w_key)
+
+    # 3. Global environment settings
+    if _is_usable_key(settings.SPORTAPI_KEY):
+        from app.providers.sportapi_provider import SportApiProvider
+        return SportApiProvider(api_key=settings.SPORTAPI_KEY)
+
+    if _is_usable_key(settings.FOOTBALL_DATA_API_KEY) and target_provider in ("auto", "football-data", "football-data.org"):
         from app.providers.football_data_org import FootballDataOrgProvider
         return FootballDataOrgProvider(api_key=settings.FOOTBALL_DATA_API_KEY)
 
+    api_sports_key = settings.API_SPORTS_KEY or settings.API_FOOTBALL_KEY
+    if _is_usable_key(api_sports_key) and target_provider in ("auto", "api-sports", "api-football"):
+        from app.providers.api_sports_provider import ApiSportsProvider
+        return ApiSportsProvider(api_key=api_sports_key)
+
     return provider
+
+
+def get_football_provider(workspace: Any = None, user: Any = None) -> FootballDataProvider:
+    """Dependency provider function for FastAPI routes and services.
+
+    Accepts optional workspace and user models to load credentials.
+    """
+    user_sportapi_key = getattr(user, "sportapi_key", None) if user else None
+    user_football_data_key = getattr(user, "football_data_key", None) if user else None
+    user_api_sports_key = getattr(user, "api_sports_key", None) if user else None
+    workspace_key = getattr(workspace, "football_api_key", None) if workspace else None
+    workspace_provider = getattr(workspace, "football_provider", None) if workspace else None
+
+    # If workspace has user relation or user_id and user was not passed, resolve user if available
+    if not user_sportapi_key and not user_football_data_key and not user_api_sports_key and workspace and hasattr(workspace, "user"):
+        ws_user = getattr(workspace, "user", None)
+        if ws_user:
+            user_sportapi_key = getattr(ws_user, "sportapi_key", None)
+            user_football_data_key = getattr(ws_user, "football_data_key", None)
+            user_api_sports_key = getattr(ws_user, "api_sports_key", None)
+
+    return resolve_football_provider(
+        workspace_key=workspace_key,
+        workspace_provider=workspace_provider,
+        user_sportapi_key=user_sportapi_key,
+        user_football_data_key=user_football_data_key,
+        user_api_sports_key=user_api_sports_key,
+    )
+
 

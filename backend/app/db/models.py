@@ -29,10 +29,15 @@ class User(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     email = Column(String(255), unique=True, nullable=False, index=True)
     hashed_password = Column(String(255), nullable=False)
+    sportapi_key = Column(String(255), nullable=True)
+    football_data_key = Column(String(255), nullable=True)
+    api_sports_key = Column(String(255), nullable=True)
+    gemini_api_key = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+
     # relationships
-    workspaces = relationship("ClubWorkspace", back_populates="owner")
+    workspaces = relationship("ClubWorkspace", back_populates="owner", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<User id={self.id} email={self.email!r}>"
@@ -57,14 +62,18 @@ class ClubWorkspace(Base):
     default_language = Column(String(50), nullable=False, default="english")
     default_tone = Column(String(50), nullable=False, default="hype")
     gemini_api_key = Column(String(255), nullable=True)
+    football_api_key = Column(String(255), nullable=True)
+    football_provider = Column(String(50), nullable=True, default="auto")
+    last_deep_scout_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # relationships
     owner = relationship("User", back_populates="workspaces")
-    tracked_teams = relationship("TrackedTeam", back_populates="workspace")
-    matches = relationship("Match", back_populates="workspace")
-    post_drafts = relationship("PostDraft", back_populates="workspace")
-    news_articles = relationship("ClubNews", back_populates="workspace")
+    tracked_teams = relationship("TrackedTeam", back_populates="workspace", cascade="all, delete-orphan")
+    matches = relationship("Match", back_populates="workspace", cascade="all, delete-orphan")
+    post_drafts = relationship("PostDraft", back_populates="workspace", cascade="all, delete-orphan")
+    news_articles = relationship("ClubNews", back_populates="workspace", cascade="all, delete-orphan")
+    news_sources = relationship("WorkspaceNewsSource", back_populates="workspace", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<ClubWorkspace id={self.id} name={self.workspace_name!r}>"
@@ -86,6 +95,8 @@ class TrackedTeam(Base):
     )
     provider_name = Column(String(100), nullable=False)
     provider_team_id = Column(String(100), nullable=False)
+    fd_team_id = Column(String(100), nullable=True)
+    sportapi_team_id = Column(String(100), nullable=True)
     team_name = Column(String(255), nullable=False)
     league_id = Column(String(100), nullable=True)
     country = Column(String(100), nullable=True)
@@ -129,9 +140,9 @@ class Match(Base):
 
     # relationships
     workspace = relationship("ClubWorkspace", back_populates="matches")
-    snapshots = relationship("MatchSnapshot", back_populates="match")
-    events = relationship("MatchEvent", back_populates="match", order_by="MatchEvent.minute")
-    post_drafts = relationship("PostDraft", back_populates="match")
+    snapshots = relationship("MatchSnapshot", back_populates="match", cascade="all, delete-orphan")
+    events = relationship("MatchEvent", back_populates="match", cascade="all, delete-orphan", order_by="MatchEvent.minute")
+    post_drafts = relationship("PostDraft", back_populates="match", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return (
@@ -311,3 +322,32 @@ class ClubNews(Base):
 
     def __repr__(self) -> str:
         return f"<ClubNews id={self.id} headline={self.headline[:30]!r}>"
+
+
+# ---------------------------------------------------------------------------
+# Workspace News Sources
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceNewsSource(Base):
+    """A dedicated, verified news/RSS source attached to a specific club workspace."""
+
+    __tablename__ = "workspace_news_sources"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workspace_id = Column(
+        Integer, ForeignKey("club_workspaces.id"), nullable=False, index=True
+    )
+    source_name = Column(String(255), nullable=False)
+    source_url = Column(String(1000), nullable=False)
+    source_type = Column(String(50), nullable=False, default="press")  # "official", "press", "fan", "google_news"
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_fetched_at = Column(DateTime, nullable=True)
+
+    # relationships
+    workspace = relationship("ClubWorkspace", back_populates="news_sources")
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceNewsSource id={self.id} name={self.source_name!r}>"
+

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getApiUsage } from "../api/usage";
+import { getApiUsage, resetApiUsage } from "../api/usage";
 import type { ApiUsage } from "../types/usage";
 
 export function useApiUsage() {
@@ -17,13 +17,24 @@ export function useApiUsage() {
     }
   };
 
+  const handleReset = async () => {
+    try {
+      const data = await resetApiUsage();
+      setUsage(data);
+      return data;
+    } catch {
+      // Fallback silently
+    }
+  };
+
   useEffect(() => {
     fetchUsage();
-    // Refresh quota every 60 seconds
-    const interval = setInterval(fetchUsage, 60000);
+    // Refresh quota every 20 seconds for responsive rate tracking
+    const interval = setInterval(fetchUsage, 20000);
     return () => clearInterval(interval);
   }, []);
 
-  return { usage, loading, refresh: fetchUsage };
+  return { usage, loading, refresh: fetchUsage, resetUsage: handleReset };
 }
+
 

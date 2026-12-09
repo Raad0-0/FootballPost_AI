@@ -24,9 +24,12 @@ class Settings(BaseSettings):
     LIVE_POLL_INTERVAL_SECONDS: int = 300
     MANUAL_FETCH_COOLDOWN_SECONDS: int = 45
     GEMINI_API_KEY: str = ""
+    SPORTAPI_KEY: str = ""
     FOOTBALL_PROVIDER: str = "auto"
     FOOTBALL_DATA_API_KEY: str = ""
     API_FOOTBALL_KEY: str = ""
+    API_SPORTS_KEY: str = ""
+    ACTIVE_CLUB_PROFILE: str = "southampton"
     CORS_ORIGINS: str = "*"
 
 

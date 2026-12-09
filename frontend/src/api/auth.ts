@@ -1,10 +1,17 @@
 import { apiRequest } from "./client";
-import type { AuthResponse, User } from "../types/user";
+import type { AuthResponse, RegisterPayload, User, UserProfileUpdatePayload } from "../types/user";
 
-export async function registerUser(email: string, password: string): Promise<User> {
+export async function registerUser(payload: RegisterPayload | { email: string; password: string }): Promise<User> {
   return apiRequest<User>("/api/auth/register", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateUserProfile(payload: UserProfileUpdatePayload): Promise<User> {
+  return apiRequest<User>("/api/auth/profile", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
 }
 

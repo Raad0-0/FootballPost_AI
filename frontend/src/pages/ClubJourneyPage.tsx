@@ -58,7 +58,7 @@ export const ClubJourneyPage: React.FC = () => {
     setSwitching(true);
     try {
       await setTrackedTeam(workspaceId, {
-        provider_name: "mock",
+        provider_name: "auto",
         provider_team_id: team.id,
         team_name: team.name,
         league_id: team.league_id,
